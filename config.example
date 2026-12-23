@@ -1,0 +1,47 @@
+[mqtt]
+# MQTT broker hostname must match its TLS server certificate.
+host = mqtt.example.net
+port = 8883
+# One MQTT topic/filter per line. Indent additional lines, e.g.
+topics = home/feed
+    # home/announcements/+
+# Relative certificate paths are resolved relative to this config.
+# Leave ca_file blank to use Linux's system trust store.
+ca_file = ca.pem
+cert_file = client.crt
+key_file = client.key
+# Blank uses homefeed-<hostname>. Use a unique ID per device.
+client_id =
+qos = 1
+# Set false for a persistent MQTT session (broker must support it).
+clean_session = true
+# Avoid speaking retained messages on subscription/reconnect.
+ignore_retained = true
+# Blank = plain UTF-8 text; use e.g. message for {"message":"Hei!"}.
+json_field =
+
+[speech]
+# Receives text on stdin. No shell expansion or pipelines.
+command = festival --language finnish --tts
+encoding = iso-8859-1
+# Maximum number of announcements waiting to be spoken.
+queue_size = 100
+max_chars = 1000
+# Maximum duration of an individual synthesis/playback, in seconds.
+timeout = 60
+
+[schedule]
+# Local system clock, 24-hour HH:MM. Weekends mean Saturday and Sunday.
+# Each evening uses that day's quiet_start; each morning uses that day's
+# quiet_end and buffer_read time. Friday night therefore ends Saturday at 09:00.
+enabled = true
+weekday_quiet_start = 22:00
+weekday_quiet_end = 08:00
+weekday_buffer_read = 08:00
+weekend_quiet_start = 22:00
+weekend_quiet_end = 09:00
+weekend_buffer_read = 09:00
+# Maximum number of deferred messages (plus any live backlog moved at night).
+buffer_size = 1000
+# Blank uses ~/.local/state/homefeed/buffer.sqlite3 (XDG_STATE_HOME aware).
+buffer_file =
