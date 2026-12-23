@@ -1,0 +1,17 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+config_dir="${XDG_CONFIG_HOME:-$HOME/.config}"
+install -d "$HOME/.local/bin" "$config_dir/systemd/user"
+install -d -m 700 "$config_dir/homefeed"
+install -m 755 homefeed "$HOME/.local/bin/homefeed"
+install -m 644 homefeed.service "$config_dir/systemd/user/homefeed.service"
+if [ ! -e "$config_dir/homefeed/config" ]; then
+    if [ -f "$config_dir/homefeed/config.ini" ]; then
+        install -m 600 "$config_dir/homefeed/config.ini" "$config_dir/homefeed/config"
+        printf '%s\n' "Migrated existing settings to config (original retained)."
+    else
+        install -m 600 config.example "$config_dir/homefeed/config"
+    fi
+fi
+printf '%s\n' "Home feed installed." "Edit $config_dir/homefeed/config." "Run $HOME/.local/bin/homefeed --check-config before starting the service."

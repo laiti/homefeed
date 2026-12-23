@@ -1,0 +1,13 @@
+[Unit]
+Description=Home feed MQTT speech announcements
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/homefeed
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=15
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target
