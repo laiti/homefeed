@@ -11,7 +11,7 @@ if [ ! -e "$config_dir/homefeed/config" ]; then
         install -m 600 "$config_dir/homefeed/config.ini" "$config_dir/homefeed/config"
         printf '%s\n' "Migrated existing settings to config (original retained)."
     else
-        install -m 600 config "$config_dir/homefeed/config"
+        install -m 600 config.example "$config_dir/homefeed/config"
     fi
 fi
 printf '%s\n' "Home feed installed." "Edit $config_dir/homefeed/config." "Run $HOME/.local/bin/homefeed --check-config before starting the service."
