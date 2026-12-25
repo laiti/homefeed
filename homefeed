@@ -1,0 +1,435 @@
+#!/usr/bin/python3
+"""Homefeed — read MQTT announcements aloud."""
+import argparse
+import codecs
+import configparser
+import json
+from datetime import date, datetime, timedelta
+import fcntl
+import logging
+import os
+from pathlib import Path
+import shlex
+import shutil
+import signal
+import socket
+import ssl
+import sqlite3
+import subprocess
+import threading
+import time
+import unicodedata
+
+LOG = logging.getLogger("homefeed")
+VERSION = "1.3"
+
+
+def config_path():
+    root = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
+    return Path(root) / "homefeed" / "config"
+
+
+class Schedule:
+    """Recurring overnight quiet hours, evaluated in system local time."""
+    def __init__(self, cfg):
+        self.enabled = cfg.getboolean("schedule", "enabled", fallback=True)
+        self.days = {}
+        for group, default_end in (("weekday", "08:00"), ("weekend", "09:00")):
+            values = []
+            for key, default in (("quiet_start", "22:00"), ("quiet_end", default_end),
+                                 ("buffer_read", default_end)):
+                value = cfg.get("schedule", f"{group}_{key}", fallback=default)
+                try:
+                    value = datetime.strptime(value, "%H:%M").time()
+                except ValueError:
+                    raise ValueError(f"{group}_{key} must be HH:MM (24-hour time)") from None
+                values.append(value)
+            start, end, read = values
+            if not end <= read < start:
+                raise ValueError(f"{group}: require quiet_end <= buffer_read < quiet_start")
+            self.days[group] = (start, end, read)
+
+    def hours(self, day):
+        return self.days["weekend" if day.weekday() >= 5 else "weekday"]
+
+    def release_day(self, now):
+        """Date on which a quiet-hour message becomes eligible for playback."""
+        if not self.enabled:
+            return None
+        start, end, _ = self.hours(now.date())
+        if now.time() < end:
+            return now.date()
+        if now.time() >= start:
+            return now.date() + timedelta(days=1)
+        return None
+
+    def due(self, now):
+        """Latest release date eligible for speech, or None during quiet hours."""
+        if self.release_day(now) is not None:
+            return None
+        if not self.enabled:
+            return date.max
+        if now.time() >= self.hours(now.date())[2]:
+            return now.date()
+        return now.date() - timedelta(days=1)
+
+
+class Outbox:
+    """One durable, bounded FIFO with an optional deferred release date."""
+    def __init__(self, path):
+        path = Path(path)
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+        self.lock = threading.Lock()
+        try:
+            # One running Homefeed per queue. SQLite locks alone don't prevent
+            # two different processes from playing the same announcement.
+            fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.db = sqlite3.connect(path, check_same_thread=False)
+            try:
+                self.db.execute("""CREATE TABLE IF NOT EXISTS announcements (
+                    id INTEGER PRIMARY KEY,
+                    text TEXT NOT NULL,
+                    release_day TEXT
+                )""")
+                self.db.commit()
+            except Exception:
+                self.db.close()
+                raise
+        except Exception:
+            os.close(self.fd)
+            raise
+
+    def add(self, text, release_day, limit):
+        with self.lock, self.db:
+            condition = "IS NULL" if release_day is None else "IS NOT NULL"
+            count = self.db.execute(
+                f"SELECT COUNT(*) FROM announcements WHERE release_day {condition}"
+            ).fetchone()[0]
+            if count >= limit:
+                return False
+            self.db.execute("INSERT INTO announcements(text, release_day) VALUES (?, ?)",
+                            (text, release_day.isoformat() if release_day else None))
+            return True
+
+    def defer_pending(self, day):
+        # A backlog from the evening must also respect quiet hours. Existing
+        # messages are never dropped simply because their queue changes.
+        with self.lock, self.db:
+            self.db.execute("UPDATE announcements SET release_day = ? WHERE release_day IS NULL",
+                            (day.isoformat(),))
+
+    def next(self, due):
+        if due is None:
+            return None
+        with self.lock:
+            return self.db.execute(
+                """SELECT id, text, release_day IS NOT NULL FROM announcements
+                   WHERE release_day IS NULL OR release_day <= ?
+                   ORDER BY release_day IS NULL, id LIMIT 1""", (due.isoformat(),)
+            ).fetchone()
+
+    def remove(self, item_id):
+        with self.lock, self.db:
+            self.db.execute("DELETE FROM announcements WHERE id = ?", (item_id,))
+
+    def close(self):
+        with self.lock:
+            self.db.close()
+            os.close(self.fd)
+
+
+class Settings:
+    def __init__(self, filename):
+        self.filename = Path(filename).expanduser().resolve()
+        cfg = configparser.ConfigParser(interpolation=None)
+        with self.filename.open(encoding="utf-8") as file:
+            cfg.read_file(file)
+        m = cfg["mqtt"]
+        s = cfg["speech"]
+        self.host = m.get("host", "").strip()
+        self.port = m.getint("port", 8883)
+        self.topics = [t.strip() for t in m.get("topics", "").splitlines() if t.strip()]
+        self.qos = m.getint("qos", 1)
+        self.client_id = m.get("client_id", "").strip() or "homefeed-" + socket.gethostname()
+        self.clean_session = m.getboolean("clean_session", True)
+        self.ignore_retained = m.getboolean("ignore_retained", True)
+        self.ca = self.path(m.get("ca_file", ""))
+        self.cert = self.path(m.get("cert_file", ""))
+        self.key = self.path(m.get("key_file", ""))
+        self.json_field = m.get("json_field", "").strip()
+        self.queue_size = s.getint("queue_size", 100)
+        self.schedule = Schedule(cfg)
+        self.buffer_size = cfg.getint("schedule", "buffer_size", fallback=1000)
+        state_root = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local/state")
+        self.buffer_file = self.path(cfg.get("schedule", "buffer_file", fallback="")) or str(
+            Path(state_root) / "homefeed" / "buffer.sqlite3")
+        self.max_chars = s.getint("max_chars", 1000)
+        self.timeout = s.getint("timeout", 60)
+        self.command = shlex.split(s.get("command", "festival --language finnish --tts"))
+        self.encoding = s.get("encoding", "iso-8859-1").strip()
+        self.prefix = s.get("prefix", "ATTENTION:").strip()
+        self.audio_device = s.get("audio_device", "").strip()
+        self.wave_command = shlex.split(s.get(
+            "wave_command", 'text2wave -eval "(language_finnish)" -otype riff'))
+        self.startup_greeting_enabled = s.getboolean("startup_greeting_enabled", True)
+        self.startup_greeting = s.get(
+            "startup_greeting", "Homefeed version {version} activated.").strip()
+        self.startup_greeting_during_quiet_hours = s.getboolean(
+            "startup_greeting_during_quiet_hours", False)
+        codecs.lookup(self.encoding)
+        if self.audio_device:
+            if not self.wave_command:
+                raise ValueError("speech.wave_command must not be empty when audio_device is set")
+        elif not self.command:
+            raise ValueError("speech.command must not be empty")
+        if min(self.queue_size, self.buffer_size, self.max_chars, self.timeout) < 1:
+            raise ValueError("queue_size, buffer_size, max_chars and timeout must be positive")
+        if not 1 <= self.port <= 65535 or self.qos not in (0, 1, 2):
+            raise ValueError("Invalid MQTT port or QoS")
+
+    def path(self, value):
+        if not value.strip():
+            return None
+        return str(self.filename.parent / Path(value.strip()).expanduser())
+
+    def check_speech(self):
+        executables = (self.wave_command[0], "aplay") if self.audio_device else (self.command[0],)
+        for executable in executables:
+            if not shutil.which(executable):
+                raise ValueError("Speech executable not found: " + executable)
+
+    def tls_context(self):
+        if not self.host or not self.topics or not self.cert or not self.key:
+            raise ValueError("Set mqtt.host, topics, cert_file and key_file")
+        context = ssl.create_default_context(cafile=self.ca)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
+        # Avoid an interactive OpenSSL password prompt in a background service.
+        context.load_cert_chain(self.cert, self.key,
+                                password=lambda: os.environ.get("HOMEFEED_KEY_PASSWORD", ""))
+        return context
+
+
+def message_text(payload, settings):
+    if len(payload) > 65536:
+        raise ValueError("payload exceeds 64 KiB")
+    value = payload.decode("utf-8")
+    if settings.json_field:
+        value = json.loads(value)
+        if not isinstance(value, dict) or not isinstance(value.get(settings.json_field), str):
+            raise ValueError("missing or non-string JSON speech field")
+        value = value[settings.json_field]
+    # Normalize Finnish accents and remove non-printable control characters.
+    value = unicodedata.normalize("NFC", value)
+    value = " ".join("".join(c if c.isprintable() else " " for c in value).split())
+    if len(value) > settings.max_chars:
+        raise ValueError("announcement exceeds configured max_chars")
+    return value
+
+
+def speak(text, settings, *, include_prefix=True):
+    if include_prefix and settings.prefix:
+        text = f"{settings.prefix} {text}"
+    # No shell and no Scheme interpolation: inbound text is only stdin data.
+    data = text.encode(settings.encoding, errors="replace") + b"\n"
+    try:
+        if settings.audio_device:
+            # Synthesize WAV first, then play it on the explicitly selected PCM.
+            # Both commands share one deadline; neither uses a shell.
+            deadline = time.monotonic() + settings.timeout
+            wave = subprocess.run(settings.wave_command, input=data, timeout=settings.timeout,
+                                  check=True, stdout=subprocess.PIPE).stdout
+            if len(wave) < 12 or wave[:4] != b"RIFF" or wave[8:12] != b"WAVE":
+                LOG.error("wave_command did not produce RIFF/WAVE audio")
+                return False
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                LOG.error("Speech synthesis exceeded the playback deadline")
+                return False
+            subprocess.run(["aplay", "-q", "-D", settings.audio_device], input=wave,
+                           timeout=remaining, check=True, stdout=subprocess.DEVNULL)
+        else:
+            subprocess.run(settings.command, input=data, timeout=settings.timeout, check=True,
+                           stdout=subprocess.DEVNULL)
+        return True
+    except (OSError, subprocess.SubprocessError) as error:
+        LOG.error("Speech failed: %s", error)
+        return False
+
+
+def greet_on_startup(settings, now=None):
+    """Announce process startup once, without the message prefix."""
+    if not settings.startup_greeting_enabled or not settings.startup_greeting:
+        return
+    if not settings.startup_greeting_during_quiet_hours:
+        if settings.schedule.release_day(now if now is not None else datetime.now()) is not None:
+            LOG.info("Startup greeting suppressed during quiet hours")
+            return
+    text = settings.startup_greeting.replace("{version}", VERSION)
+    if not speak(text, settings, include_prefix=False):
+        LOG.warning("Startup greeting failed; continuing normal operation")
+
+
+class SpeechPlayer:
+    """Track one uninterrupted buffered playback batch, not live messages."""
+    def __init__(self, settings):
+        self.settings = settings
+        self.reset_batch()
+
+    def reset_batch(self):
+        self.buffer_started = False
+
+    def play(self, text, buffered):
+        if not buffered:
+            self.reset_batch()
+        success = speak(text, self.settings,
+                        include_prefix=not buffered or not self.buffer_started)
+        if buffered and success:
+            self.buffer_started = True
+        return success
+
+
+def run(settings, context):
+    try:
+        import paho.mqtt.client as mqtt
+    except ImportError:
+        raise ValueError("Install python3-paho-mqtt with APT") from None
+    options = dict(client_id=settings.client_id, clean_session=settings.clean_session,
+                   protocol=mqtt.MQTTv311)
+    # Debian/Ubuntu ship both Paho 1.x and 2.x depending on release.
+    if hasattr(mqtt, "CallbackAPIVersion"):
+        options["callback_api_version"] = mqtt.CallbackAPIVersion.VERSION2
+    client = mqtt.Client(**options)
+    client.tls_set_context(context)
+    client.reconnect_delay_set(min_delay=1, max_delay=60)
+    client.enable_logger(LOG)
+    stopping = threading.Event()
+    fatal = threading.Event()
+    wake = threading.Event()
+    pending = Outbox(settings.buffer_file)
+    player = SpeechPlayer(settings)
+
+    def stop(signum, frame):
+        stopping.set()
+        wake.set()
+
+    def connected(c, userdata, flags, reason, *rest):
+        if reason != 0:
+            LOG.error("Broker rejected connection: %s", reason)
+            return
+        LOG.info("Connected to %s:%d", settings.host, settings.port)
+        for topic in settings.topics:
+            try:
+                result, _ = c.subscribe(topic, qos=settings.qos)
+                if result != mqtt.MQTT_ERR_SUCCESS:
+                    LOG.error("Could not subscribe to %s (code %s)", topic, result)
+            except ValueError as error:
+                LOG.error("Invalid MQTT topic filter %s: %s", topic, error)
+
+    def subscribed(c, userdata, mid, reasons, *rest):
+        if any(getattr(r, "is_failure", False) or r == 128 for r in reasons):
+            LOG.error("Broker rejected a subscription (mid=%d)", mid)
+        else:
+            LOG.info("Subscription confirmed (mid=%d)", mid)
+
+    def received(c, userdata, msg):
+        if stopping.is_set() or (settings.ignore_retained and msg.retain):
+            return
+        try:
+            announcement = message_text(msg.payload, settings)
+            if announcement:
+                release = settings.schedule.release_day(datetime.now())
+                limit = settings.buffer_size if release else settings.queue_size
+                if not pending.add(announcement, release, limit):
+                    LOG.warning("%s full; dropping incoming announcement",
+                                "Quiet-hours buffer" if release else "Speech queue")
+                wake.set()
+        except sqlite3.Error:
+            LOG.exception("Could not save announcement to local queue; stopping")
+            fatal.set()
+            stopping.set()
+            wake.set()
+        except (ValueError, UnicodeError) as error:
+            # Don't leak JSON payloads or message contents into logs.
+            LOG.warning("Ignoring invalid or oversized announcement (%s)", type(error).__name__)
+
+    def failed(c, userdata):
+        LOG.warning("MQTT connection attempt failed; retrying")
+
+    def disconnected(c, userdata, *args):
+        if not stopping.is_set():
+            LOG.warning("MQTT disconnected; reconnecting automatically")
+
+    client.on_connect = connected
+    client.on_subscribe = subscribed
+    client.on_message = received
+    client.on_connect_fail = failed
+    client.on_disconnect = disconnected
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
+    try:
+        client.connect_async(settings.host, settings.port, keepalive=60)
+        client.loop_start()
+        LOG.info("Homefeed started")
+        if not stopping.is_set():
+            greet_on_startup(settings)
+        while not stopping.is_set():
+            wake.clear()
+            now = datetime.now()
+            release = settings.schedule.release_day(now)
+            if release is not None:
+                player.reset_batch()
+                pending.defer_pending(release)
+            else:
+                item = pending.next(settings.schedule.due(now))
+                if item is not None and not stopping.is_set():
+                    # Recheck at playback time (including the evening boundary).
+                    release = settings.schedule.release_day(datetime.now())
+                    if release is not None:
+                        player.reset_batch()
+                        pending.defer_pending(release)
+                        continue
+                    item_id, announcement, buffered = item
+                    success = player.play(announcement, buffered)
+                    if success:
+                        pending.remove(item_id)
+                    elif not stopping.is_set():
+                        LOG.warning("Announcement retained; retrying speech in 30 seconds")
+                        stopping.wait(30)
+                    continue
+                player.reset_batch()
+            wake.wait(1)
+    finally:
+        client.disconnect()
+        client.loop_stop()
+        pending.close()
+        LOG.info("Homefeed stopped")
+    return 1 if fatal.is_set() else 0
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Homefeed — MQTT announcements aloud")
+    parser.add_argument("--config", type=Path, default=config_path(), help="alternative configuration file")
+    parser.add_argument("--version", action="version", version=VERSION)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--test-speech", metavar="TEXT", help="speak text without MQTT")
+    mode.add_argument("--check-config", action="store_true", help="check settings and TLS files locally")
+    args = parser.parse_args()
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+    try:
+        settings = Settings(args.config)
+        settings.check_speech()
+        if args.test_speech is not None:
+            return 0 if speak(args.test_speech, settings) else 1
+        context = settings.tls_context()
+        if args.check_config:
+            LOG.info("Configuration and TLS files OK (broker not contacted)")
+            return 0
+        return run(settings, context)
+    except (OSError, ValueError, LookupError, configparser.Error, sqlite3.Error) as error:
+        LOG.error("%s", error)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

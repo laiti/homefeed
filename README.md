@@ -1,8 +1,10 @@
-# Homefeed 1.3
+# Homefeed 1.3.1
 
 A lightweight Linux daemon that subscribes to MQTT topics over mutual TLS
 (mTLS) and speaks incoming messages sequentially. Python 3, Paho MQTT,
 Festival and the Finnish Suopuhe voice; no pip, virtualenv or root service.
+
+## About the code
 
 100% vibe coded.
 
@@ -20,7 +22,7 @@ On Ubuntu, the Suopuhe voice is in Universe. If necessary, enable Universe
 with `sudo add-apt-repository universe` and update APT. The package above
 installs the Finnish female voice (LJ).
 
-The installer places the executable at `~/.local/bin/homefeed`, a user
+The source file is `homefeed.py`. The installer copies it as the executable at `~/.local/bin/homefeed`, a user
 systemd unit at `~/.config/systemd/user/homefeed.service`, and the default
 config at `~/.config/homefeed/config` (honoring XDG_CONFIG_HOME), copied
 from the bundled `config.example` on first install.
@@ -299,9 +301,14 @@ not guaranteed. No extra application-level MQTT acknowledgment is sent.
 ## Development
 
 ```sh
-python3 -m unittest -v test_homefeed
+python3 -m unittest discover -v
 ```
 
-These tests do not need a broker, sound device or installed speech engine. See also:
+These tests do not need a broker, sound device or installed speech engine.
+The GitHub Actions workflow verifies the source, runs the full unit test
+suite, and smoke-tests installation on Ubuntu 22.04 and 24.04 on pushes
+and pull requests, or when started manually.
+
+See also:
 - https://eclipse.dev/paho/clients/python/docs/
 - https://sources.debian.org/src/festvox-suopuhe-lj/1.0g-20051204-5/debian/festvox-suopuhe-common.README.Debian/
