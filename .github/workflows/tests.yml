@@ -22,5 +22,14 @@ jobs:
         uses: actions/checkout@v6
         with:
           persist-credentials: false
+      - name: Verify source is present
+        run: test -f homefeed.py
       - name: Run unit tests
         run: python3 -m unittest discover -v
+      - name: Smoke-test installation
+        run: |
+          temp_home="$(mktemp -d)"
+          trap 'rm -rf "$temp_home"' EXIT
+          HOME="$temp_home" XDG_CONFIG_HOME="$temp_home/.config" sh install.sh
+          "$temp_home/.local/bin/homefeed" --version
+          test -f "$temp_home/.config/homefeed/config"

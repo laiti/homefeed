@@ -2,18 +2,13 @@ from datetime import date, datetime
 import configparser
 import io
 import wave
-import importlib.machinery
-import importlib.util
+import homefeed
 import pathlib
 import tempfile
 import unittest
 from unittest.mock import patch, call, Mock
 
 ROOT = pathlib.Path(__file__).parent
-loader = importlib.machinery.SourceFileLoader("homefeed", str(ROOT / "homefeed"))
-spec = importlib.util.spec_from_loader(loader.name, loader)
-homefeed = importlib.util.module_from_spec(spec)
-loader.exec_module(homefeed)
 
 
 class HomefeedTests(unittest.TestCase):
