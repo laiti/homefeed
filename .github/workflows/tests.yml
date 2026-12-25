@@ -23,7 +23,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Verify source is present
-        run: test -f homefeed
+        run: test -f homefeed.py
       - name: Run unit tests
         run: python3 -m unittest discover -v
       - name: Smoke-test installation
