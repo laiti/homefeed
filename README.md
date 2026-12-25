@@ -1,4 +1,4 @@
-# Home feed
+# Homefeed 1.3
 
 A lightweight Linux daemon that subscribes to MQTT topics over mutual TLS
 (mTLS) and speaks incoming messages sequentially. Python 3, Paho MQTT,
@@ -22,7 +22,8 @@ installs the Finnish female voice (LJ).
 
 The installer places the executable at `~/.local/bin/homefeed`, a user
 systemd unit at `~/.config/systemd/user/homefeed.service`, and the default
-config at `~/.config/homefeed/config` (honoring XDG_CONFIG_HOME).
+config at `~/.config/homefeed/config` (honoring XDG_CONFIG_HOME), copied
+from the bundled `config.example` on first install.
 It never overwrites an existing configuration and does not start the service.
 If upgrading from the first release, the installer copies existing config.ini
 settings to config if no config file exists yet, retaining the original.
@@ -62,6 +63,83 @@ unlocked using HOMEFEED_KEY_PASSWORD in the program environment; don't put
 passwords on command lines. An ordinary permission-protected unencrypted
 client key is simpler for an unattended service.
 
+## Audio device and startup greeting
+
+New optional settings in the `[speech]` section:
+
+```ini
+audio_device =
+wave_command = text2wave -eval "(language_finnish)" -otype riff
+startup_greeting_enabled = true
+startup_greeting = Homefeed version {version} activated.
+startup_greeting_during_quiet_hours = false
+```
+
+With a blank audio_device, Homefeed uses the configured speech command
+unchanged (the default Festival setup controls playback itself). To route
+all announcements and the greeting to a specific ALSA output, install the
+optional playback utility:
+
+```sh
+sudo apt install alsa-utils
+aplay -L
+```
+
+Select a PCM name printed by aplay, for example:
+
+```ini
+audio_device = plughw:CARD=USB,DEV=0
+```
+
+The example is illustrative; use your own device name. `audio_device =
+default` explicitly selects the ALSA default PCM. A plughw PCM is often
+more convenient than raw hw because it can perform format conversion.
+When audio_device is nonempty, Homefeed uses wave_command instead of
+command: the former must read text from stdin in the configured encoding
+and output RIFF/WAV on stdout. Homefeed plays the result with aplay -D,
+without invoking a shell. The same timeout covers synthesis and playback.
+For an alternative voice using eSpeak NG, set wave_command to
+`espeak-ng -v fi --stdin --stdout` and encoding to utf-8.
+The user service needs access to the chosen audio device.
+
+Test through the selected output with:
+```sh
+~/.local/bin/homefeed --test-speech "Hyvää huomenta."
+```
+
+When the service starts, it speaks the configured greeting once, before
+any queued message, without the ATTENTION prefix. The literal token
+{version} is replaced with the running version automatically; MQTT
+connection or reconnection is not the trigger. By default, the greeting
+is skipped during quiet hours (not buffered). To allow it at night,
+set startup_greeting_during_quiet_hours = true. To disable it completely
+set startup_greeting_enabled = false; an empty greeting also disables it.
+A failed greeting is logged but does not stop normal message processing.
+The ordinary test-speech and check-config commands do not trigger it.
+
+If upgrading, add the desired settings to the existing [speech] section;
+missing settings use the defaults, and the installer preserves your config.
+
+## Speech prefix
+
+The `[speech]` section of `config.example` contains:
+
+```ini
+prefix = ATTENTION:
+```
+
+By default, each normal announcement begins with "ATTENTION: " followed
+by its text. Homefeed adds one separating space automatically. Replace
+the prefix with any phrase (for example `prefix = Huomio!`) or leave it
+empty (`prefix =`) to disable it.
+
+When deferred announcements become due, the prefix is added to the first
+message only; subsequent messages in that buffered playback batch are
+spoken without a prefix. A new batch after a restart or an interruption
+by quiet hours gets its own prefix. Empty buffers produce no announcement.
+The prefix is used by `--test-speech` as well. If an existing config has
+no prefix setting, the default is applied without editing the file.
+
 ## Quiet hours and deferred announcements
 
 The following settings are included in fresh installations. For an existing
@@ -90,12 +168,13 @@ During quiet hours messages are saved, not spoken. Set the buffer read time
 to a later hour (for example 10:00) to hold those messages until then.
 Newly received messages outside quiet hours are spoken without waiting for
 the buffer read time. When the saved messages become eligible, they are
-played one at a time in arrival order, ahead of later waiting messages.
+played one at a time in arrival order, grouped together ahead of waiting
+normal messages. The speech prefix is spoken only at the start of this batch.
 An announcement already in progress at quiet start may finish.
 
 Each day's buffer read time must be at or after quiet_end and strictly
 before quiet_start. Overnight quiet hours are supported; disabled scheduling
-releases all held messages at once, sequentially. If Home feed is offline
+releases all held messages at once, sequentially. If Homefeed is offline
 at the read time, due messages are played at the next non-quiet opportunity,
 even after a restart. Changed read times apply to any messages due that day.
 
@@ -186,6 +265,12 @@ user first. No additional audio server is configured by the installer.
   Unsupported characters are replaced with question marks.
   For an alternative Finnish voice, install `espeak-ng` and set
   `command = espeak-ng -v fi --stdin` and `encoding = utf-8`.
+- `audio_device`: ALSA PCM name (blank preserves direct speech command playback).
+- `wave_command`: text-to-WAV command for explicit ALSA output selection.
+- `startup_greeting_enabled`: true by default, false disables the greeting.
+- `startup_greeting`: greeting text, with {version} replaced automatically.
+- `startup_greeting_during_quiet_hours`: false by default; true overrides quiet hours for startup only.
+- `prefix`: announcement prefix (default ATTENTION:); blank disables it.
 - `queue_size`: waiting announcement limit; incoming announcements beyond
   the limit are dropped and logged rather than blocking MQTT.
 - `max_chars`: messages above this character limit (or 64 KiB of input)
@@ -194,7 +279,7 @@ user first. No additional audio server is configured by the installer.
 
 Speech is a single process at a time; MQTT stays active in a network thread
 during playback. Reconnect uses exponential backoff and resubscribes on
-connection. Message contents are not logged by Home feed. Do not allow
+connection. Message contents are not logged by Homefeed. Do not allow
 untrusted publishers on the announcement topics.
 
 ## Delivery semantics and limitations
@@ -203,7 +288,7 @@ MQTT is a publish/subscribe protocol, not a transactional speech queue.
 The default is intended for ordinary domestic announcements, not critical
 alarms: MQTT acknowledgments are independent of playback, and QoS 1 messages
 can be duplicated. The local queue survives restart, but messages arriving
-when Home feed is offline depend on the broker session, and messages above
+when Homefeed is offline depend on the broker session, and messages above
 the configured capacity are dropped. Failed speech is retried after 30
 seconds rather than discarded; a repeatedly failing message can delay
 later messages. A currently running announcement may finish or be terminated
@@ -217,6 +302,6 @@ not guaranteed. No extra application-level MQTT acknowledgment is sent.
 python3 -m unittest -v test_homefeed
 ```
 
-These tests do not need a broker or installed speech engine. See also:
+These tests do not need a broker, sound device or installed speech engine. See also:
 - https://eclipse.dev/paho/clients/python/docs/
 - https://sources.debian.org/src/festvox-suopuhe-lj/1.0g-20051204-5/debian/festvox-suopuhe-common.README.Debian/

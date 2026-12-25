@@ -24,6 +24,20 @@ json_field =
 # Receives text on stdin. No shell expansion or pipelines.
 command = festival --language finnish --tts
 encoding = iso-8859-1
+# Blank: the speech command controls audio as before. Set an ALSA PCM name
+# (e.g. default, plughw:CARD=USB,DEV=0; list with aplay -L) to select output.
+audio_device =
+# Used instead of command when audio_device is set. Reads text on stdin,
+# writes RIFF/WAV on stdout. Requires alsa-utils (aplay).
+wave_command = text2wave -eval "(language_finnish)" -otype riff
+# One startup greeting, without the normal message prefix.
+startup_greeting_enabled = true
+startup_greeting = Homefeed version {version} activated.
+# Set true to announce even during configured quiet hours.
+startup_greeting_during_quiet_hours = false
+# Spoken before each normal message, and once before each buffered batch.
+# A separating space is added automatically; leave blank to disable.
+prefix = ATTENTION:
 # Maximum number of announcements waiting to be spoken.
 queue_size = 100
 max_chars = 1000
