@@ -1,5 +1,5 @@
 [Unit]
-Description=Home feed MQTT speech announcements
+Description=Homefeed MQTT speech announcements
 
 [Service]
 Type=simple

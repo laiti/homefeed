@@ -1,11 +1,13 @@
 from datetime import date, datetime
 import configparser
+import io
+import wave
 import importlib.machinery
 import importlib.util
 import pathlib
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import patch, call, Mock
 
 ROOT = pathlib.Path(__file__).parent
 loader = importlib.machinery.SourceFileLoader("homefeed", str(ROOT / "homefeed"))
@@ -14,9 +16,9 @@ homefeed = importlib.util.module_from_spec(spec)
 loader.exec_module(homefeed)
 
 
-class HomeFeedTests(unittest.TestCase):
+class HomefeedTests(unittest.TestCase):
     def setUp(self):
-        self.settings = homefeed.Settings(ROOT / "config")
+        self.settings = homefeed.Settings(ROOT / "config.example")
 
     def test_default_config_path(self):
         with patch.dict(homefeed.os.environ, {"XDG_CONFIG_HOME": "/tmp/custom-config"}):
@@ -56,8 +58,153 @@ class HomeFeedTests(unittest.TestCase):
             self.assertTrue(homefeed.speak(text, self.settings))
             args, kwargs = process.call_args
             self.assertEqual(args[0], ["festival", "--language", "finnish", "--tts"])
-            self.assertEqual(kwargs["input"], text.encode("latin-1") + b"\n")
+            self.assertEqual(kwargs["input"], ("ATTENTION: " + text).encode("latin-1") + b"\n")
             self.assertFalse(kwargs.get("shell", False))
+
+    def test_custom_prefix(self):
+        self.settings.prefix = "Huomio!"
+        with patch.object(homefeed.subprocess, "run") as process:
+            self.assertTrue(homefeed.speak("Hyvää yötä", self.settings))
+            self.assertEqual(process.call_args.kwargs["input"], "Huomio! Hyvää yötä\n".encode("latin-1"))
+
+    def test_blank_prefix(self):
+        self.settings.prefix = ""
+        with patch.object(homefeed.subprocess, "run") as process:
+            self.assertTrue(homefeed.speak("Hei", self.settings))
+            self.assertEqual(process.call_args.kwargs["input"], b"Hei\n")
+
+    def test_missing_prefix_defaults(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = pathlib.Path(temp) / "config"
+            path.write_text("[mqtt]\n[speech]\n")
+            self.assertEqual(homefeed.Settings(path).prefix, "ATTENTION:")
+
+    def test_prefix_from_config(self):
+        for value in ("Huomio!", ""):
+            with tempfile.TemporaryDirectory() as temp:
+                path = pathlib.Path(temp) / "config"
+                path.write_text(f"[mqtt]\n[speech]\nprefix = {value}\n")
+                self.assertEqual(homefeed.Settings(path).prefix, value)
+
+    def test_buffered_prefix_only_once(self):
+        player = homefeed.SpeechPlayer(self.settings)
+        with patch.object(homefeed.subprocess, "run") as process:
+            for text, buffered in [("live one", False), ("live two", False),
+                                   ("night one", True), ("night two", True),
+                                   ("night three", True), ("live three", False),
+                                   ("new batch", True)]:
+                self.assertTrue(player.play(text, buffered))
+            self.assertEqual([call.kwargs["input"] for call in process.call_args_list],
+                             [b"ATTENTION: live one\n", b"ATTENTION: live two\n",
+                              b"ATTENTION: night one\n", b"night two\n",
+                              b"night three\n", b"ATTENTION: live three\n",
+                              b"ATTENTION: new batch\n"])
+
+    def test_batch_retry_and_reset(self):
+        player = homefeed.SpeechPlayer(self.settings)
+        with patch.object(homefeed, "speak",
+                          side_effect=[False, True, False, True, True]) as speech:
+            self.assertFalse(player.play("first", True))
+            self.assertTrue(player.play("first", True))
+            self.assertFalse(player.play("second", True))
+            self.assertTrue(player.play("second", True))
+            player.reset_batch()
+            self.assertTrue(player.play("new batch", True))
+            self.assertEqual([call.kwargs["include_prefix"] for call in speech.call_args_list],
+                             [True, True, False, False, True])
+
+    def test_audio_device_from_config(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = pathlib.Path(temp) / "config"
+            path.write_text("[mqtt]\n[speech]\naudio_device = plughw:CARD=USB,DEV=0\n")
+            settings = homefeed.Settings(path)
+            self.assertEqual(settings.audio_device, "plughw:CARD=USB,DEV=0")
+            self.assertEqual(settings.wave_command,
+                             ["text2wave", "-eval", "(language_finnish)", "-otype", "riff"])
+
+    def test_selected_device_playback(self):
+        self.settings.audio_device = "plughw:CARD=USB,DEV=0"
+        wavfile = io.BytesIO()
+        with wave.open(wavfile, "wb") as writer:
+            writer.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+            writer.writeframes(b"\x00\x00" * 100)
+        waveform = wavfile.getvalue()
+        with patch.object(homefeed.subprocess, "run",
+                          side_effect=[Mock(stdout=waveform), Mock()]) as process:
+            self.assertTrue(homefeed.speak("Hyvää huomenta", self.settings))
+            synthesis, playback = process.call_args_list
+            self.assertEqual(synthesis.args[0], self.settings.wave_command)
+            self.assertEqual(synthesis.kwargs["input"], "ATTENTION: Hyvää huomenta\n".encode("latin-1"))
+            self.assertEqual(playback.args[0], ["aplay", "-q", "-D", self.settings.audio_device])
+            self.assertEqual(playback.kwargs["input"], waveform)
+            self.assertGreater(playback.kwargs["timeout"], 0)
+            for args in (synthesis, playback):
+                self.assertFalse(args.kwargs.get("shell", False))
+
+    def test_invalid_wave_not_played(self):
+        self.settings.audio_device = "default"
+        with patch.object(homefeed.subprocess, "run", return_value=Mock(stdout=b"not a wave")) as process:
+            self.assertFalse(homefeed.speak("Hei", self.settings))
+            self.assertEqual(process.call_count, 1)
+
+    def test_aplay_failure(self):
+        self.settings.audio_device = "default"
+        with patch.object(homefeed.subprocess, "run", side_effect=[
+            Mock(stdout=b"RIFF\x00\x00\x00\x00WAVE"), OSError("test")]):
+            self.assertFalse(homefeed.speak("Hei", self.settings))
+
+    def test_audio_device_executable_check(self):
+        self.settings.audio_device = "default"
+        with patch.object(homefeed.shutil, "which", side_effect=lambda name: "/usr/bin/text2wave" if name == "text2wave" else None):
+            with self.assertRaisesRegex(ValueError, "aplay"):
+                self.settings.check_speech()
+        with patch.object(homefeed.shutil, "which", return_value="/usr/bin/test") as which:
+            self.settings.check_speech()
+            self.assertEqual(which.call_args_list, [call("text2wave"), call("aplay")])
+
+    def test_startup_greeting_default(self):
+        with patch.object(homefeed.subprocess, "run") as process:
+            homefeed.greet_on_startup(self.settings, datetime(2026, 12, 23, 12))
+            self.assertEqual(process.call_args.kwargs["input"],
+                             f"Homefeed version {homefeed.VERSION} activated.\n".encode("latin-1"))
+
+    def test_startup_greeting_disabled(self):
+        self.settings.startup_greeting_enabled = False
+        with patch.object(homefeed, "speak") as speech:
+            homefeed.greet_on_startup(self.settings, datetime(2026, 12, 23, 12))
+            speech.assert_not_called()
+
+    def test_startup_greeting_quiet_hours(self):
+        night = datetime(2026, 12, 23, 23)
+        with patch.object(homefeed, "speak") as speech:
+            homefeed.greet_on_startup(self.settings, night)
+            speech.assert_not_called()
+            self.settings.startup_greeting_during_quiet_hours = True
+            homefeed.greet_on_startup(self.settings, night)
+            speech.assert_called_once_with(f"Homefeed version {homefeed.VERSION} activated.",
+                                           self.settings, include_prefix=False)
+
+    def test_startup_greeting_custom_and_failed(self):
+        self.settings.startup_greeting = "Hei, Homefeed {version} käynnissä."
+        with patch.object(homefeed, "speak", return_value=False) as speech:
+            homefeed.greet_on_startup(self.settings, datetime(2026, 12, 23, 12))
+            speech.assert_called_once_with(f"Hei, Homefeed {homefeed.VERSION} käynnissä.",
+                                           self.settings, include_prefix=False)
+        self.settings.startup_greeting = ""
+        with patch.object(homefeed, "speak") as speech:
+            homefeed.greet_on_startup(self.settings, datetime(2026, 12, 23, 12))
+            speech.assert_not_called()
+
+    def test_startup_settings_from_config(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = pathlib.Path(temp) / "config"
+            path.write_text("[mqtt]\n[speech]\nstartup_greeting_enabled = false\n"
+                            "startup_greeting = Hello {version}\n"
+                            "startup_greeting_during_quiet_hours = true\n")
+            settings = homefeed.Settings(path)
+            self.assertFalse(settings.startup_greeting_enabled)
+            self.assertTrue(settings.startup_greeting_during_quiet_hours)
+            self.assertEqual(settings.startup_greeting, "Hello {version}")
 
     def test_speech_failure(self):
         with patch.object(homefeed.subprocess, "run", side_effect=OSError("test")):
@@ -139,10 +286,28 @@ class OutboxTests(unittest.TestCase):
             outbox = homefeed.Outbox(path)
             try:
                 for text in ("night 1", "night 2", "live"):
-                    item_id, message = outbox.next(day)
+                    item_id, message, buffered = outbox.next(day)
+                    self.assertEqual(bool(buffered), text.startswith("night"))
                     self.assertEqual(message, text)
                     outbox.remove(item_id)
                 self.assertIsNone(outbox.next(day))
+            finally:
+                outbox.close()
+
+    def test_buffered_batch_priority(self):
+        with tempfile.TemporaryDirectory() as temp:
+            outbox = homefeed.Outbox(pathlib.Path(temp) / "buffer.sqlite3")
+            day = date(2026, 12, 23)
+            try:
+                outbox.add("live one", None, 10)
+                outbox.add("night one", day, 10)
+                outbox.add("live two", None, 10)
+                outbox.add("night two", day, 10)
+                for text in ("night one", "night two", "live one", "live two"):
+                    item_id, message, buffered = outbox.next(day)
+                    self.assertEqual(message, text)
+                    self.assertEqual(bool(buffered), text.startswith("night"))
+                    outbox.remove(item_id)
             finally:
                 outbox.close()
 
