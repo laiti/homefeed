@@ -1,4 +1,4 @@
-# Homefeed 1.3.1
+# Homefeed 1.4
 
 A lightweight Linux daemon that subscribes to MQTT topics over mutual TLS
 (mTLS) and speaks incoming messages sequentially. Python 3, Paho MQTT,
@@ -142,6 +142,45 @@ by quiet hours gets its own prefix. Empty buffers produce no announcement.
 The prefix is used by `--test-speech` as well. If an existing config has
 no prefix setting, the default is applied without editing the file.
 
+### Optional WAV announcement chime
+
+Instead of saying the text prefix, Homefeed can play a short alert sound,
+just like a public-address announcement. An original example chime,
+`station-chime.wav`, is included and installed alongside your config
+without overwriting an existing file of the same name.
+
+Install the playback utility if it is not already present:
+
+```sh
+sudo apt install alsa-utils
+```
+
+Add the following to the existing `[speech]` section:
+
+```ini
+prefix = ATTENTION:
+prefix_wav = station-chime.wav
+```
+
+When prefix_wav is nonempty, it takes precedence over prefix. Use any
+readable RIFF/WAV supported by aplay, with a path relative to the config
+directory or an absolute path. An invalid or missing file is reported
+during configuration validation. If playback fails at runtime, Homefeed
+logs a warning and falls back to the spoken prefix if one is configured.
+
+The chime plays once per normal announcement and once before a buffered
+batch, never before the startup greeting. It uses audio_device if set
+or the default ALSA PCM otherwise, and completes before speech starts.
+Set audio_device = default if you want both speech and chime explicitly
+routed through the default ALSA PCM. Chime playback has its own timeout
+using the existing timeout setting. To return to the spoken prefix,
+set prefix_wav = (empty); to disable both, leave prefix and prefix_wav
+empty. Test with:
+
+```sh
+~/.local/bin/homefeed --test-speech "Ovikello soi."
+```
+
 ## Quiet hours and deferred announcements
 
 The following settings are included in fresh installations. For an existing
@@ -272,7 +311,8 @@ user first. No additional audio server is configured by the installer.
 - `startup_greeting_enabled`: true by default, false disables the greeting.
 - `startup_greeting`: greeting text, with {version} replaced automatically.
 - `startup_greeting_during_quiet_hours`: false by default; true overrides quiet hours for startup only.
-- `prefix`: announcement prefix (default ATTENTION:); blank disables it.
+- `prefix`: announcement prefix (default ATTENTION:); blank disables the spoken prefix.
+- `prefix_wav`: optional WAV path taking priority over spoken prefix; blank disables the chime.
 - `queue_size`: waiting announcement limit; incoming announcements beyond
   the limit are dropped and logged rather than blocking MQTT.
 - `max_chars`: messages above this character limit (or 64 KiB of input)

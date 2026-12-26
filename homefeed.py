@@ -21,7 +21,7 @@ import time
 import unicodedata
 
 LOG = logging.getLogger("homefeed")
-VERSION = "1.3.1"
+VERSION = "1.4"
 
 
 def config_path():
@@ -169,6 +169,7 @@ class Settings:
         self.command = shlex.split(s.get("command", "festival --language finnish --tts"))
         self.encoding = s.get("encoding", "iso-8859-1").strip()
         self.prefix = s.get("prefix", "ATTENTION:").strip()
+        self.prefix_wav = self.path(s.get("prefix_wav", ""))
         self.audio_device = s.get("audio_device", "").strip()
         self.wave_command = shlex.split(s.get(
             "wave_command", 'text2wave -eval "(language_finnish)" -otype riff'))
@@ -194,10 +195,19 @@ class Settings:
         return str(self.filename.parent / Path(value.strip()).expanduser())
 
     def check_speech(self):
-        executables = (self.wave_command[0], "aplay") if self.audio_device else (self.command[0],)
+        executables = [self.wave_command[0]] if self.audio_device else [self.command[0]]
+        if self.audio_device or self.prefix_wav:
+            executables.append("aplay")
         for executable in executables:
             if not shutil.which(executable):
                 raise ValueError("Speech executable not found: " + executable)
+        if self.prefix_wav:
+            if not Path(self.prefix_wav).is_file():
+                raise ValueError("Prefix WAV file not found: " + self.prefix_wav)
+            with open(self.prefix_wav, "rb") as file:
+                header = file.read(12)
+            if header[:4] != b"RIFF" or header[8:12] != b"WAVE":
+                raise ValueError("prefix_wav must be a RIFF/WAVE audio file")
 
     def tls_context(self):
         if not self.host or not self.topics or not self.cert or not self.key:
@@ -227,9 +237,23 @@ def message_text(payload, settings):
     return value
 
 
+def play_prefix_wav(settings):
+    """Play a local announcement cue through the selected ALSA PCM."""
+    try:
+        subprocess.run(["aplay", "-q", "-D", settings.audio_device or "default",
+                        settings.prefix_wav], stdin=subprocess.DEVNULL,
+                       stdout=subprocess.DEVNULL, timeout=settings.timeout, check=True)
+        return True
+    except (OSError, subprocess.SubprocessError) as error:
+        LOG.warning("Prefix WAV playback failed; using spoken prefix if configured: %s", error)
+        return False
+
+
 def speak(text, settings, *, include_prefix=True):
-    if include_prefix and settings.prefix:
-        text = f"{settings.prefix} {text}"
+    if include_prefix:
+        played = bool(settings.prefix_wav) and play_prefix_wav(settings)
+        if not played and settings.prefix:
+            text = f"{settings.prefix} {text}"
     # No shell and no Scheme interpolation: inbound text is only stdin data.
     data = text.encode(settings.encoding, errors="replace") + b"\n"
     try:

@@ -38,6 +38,10 @@ startup_greeting_during_quiet_hours = false
 # Spoken before each normal message, and once before each buffered batch.
 # A separating space is added automatically; leave blank to disable.
 prefix = ATTENTION:
+# Optional WAV chime instead of the spoken prefix. Relative to this config.
+# Set to station-chime.wav to enable the included example. Requires alsa-utils.
+# If playback fails at runtime, the spoken prefix is used as a fallback.
+prefix_wav =
 # Maximum number of announcements waiting to be spoken.
 queue_size = 100
 max_chars = 1000

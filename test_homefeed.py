@@ -201,6 +201,85 @@ class HomefeedTests(unittest.TestCase):
             self.assertTrue(settings.startup_greeting_during_quiet_hours)
             self.assertEqual(settings.startup_greeting, "Hello {version}")
 
+    def test_prefix_wav_setting(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = pathlib.Path(temp) / "config"
+            path.write_text("[mqtt]\n[speech]\nprefix_wav = my chime.wav\n")
+            settings = homefeed.Settings(path)
+            self.assertEqual(settings.prefix_wav, str(path.parent / "my chime.wav"))
+
+    def test_wav_instead_of_spoken_prefix(self):
+        self.settings.prefix_wav = "/tmp/my chime.wav"
+        with patch.object(homefeed.subprocess, "run") as process:
+            self.assertTrue(homefeed.speak("Hyvää yötä", self.settings))
+            cue, speech = process.call_args_list
+            self.assertEqual(cue.args[0], ["aplay", "-q", "-D", "default", "/tmp/my chime.wav"])
+            self.assertEqual(speech.kwargs["input"], "Hyvää yötä\n".encode("latin-1"))
+
+    def test_wav_uses_selected_device(self):
+        self.settings.prefix_wav = "/tmp/chime.wav"
+        self.settings.audio_device = "plughw:CARD=USB,DEV=0"
+        with patch.object(homefeed.subprocess, "run") as process:
+            self.assertTrue(homefeed.play_prefix_wav(self.settings))
+            self.assertEqual(process.call_args.args[0],
+                             ["aplay", "-q", "-D", self.settings.audio_device, "/tmp/chime.wav"])
+            self.assertFalse(process.call_args.kwargs.get("shell", False))
+
+    def test_chime_once_per_buffer_batch(self):
+        self.settings.prefix_wav = "/tmp/chime.wav"
+        player = homefeed.SpeechPlayer(self.settings)
+        with patch.object(homefeed.subprocess, "run") as process:
+            for text, buffered in [("live one", False), ("live two", False),
+                                   ("night one", True), ("night two", True),
+                                   ("live three", False)]:
+                self.assertTrue(player.play(text, buffered))
+            calls = process.call_args_list
+            self.assertEqual([x.args[0][0] for x in calls],
+                             ["aplay", "festival", "aplay", "festival",
+                              "aplay", "festival", "festival", "aplay", "festival"])
+            self.assertEqual([x.kwargs["input"] for x in calls if x.args[0][0] == "festival"],
+                             [b"live one\n", b"live two\n", b"night one\n",
+                              b"night two\n", b"live three\n"])
+
+    def test_chime_failure_falls_back_to_spoken_prefix(self):
+        self.settings.prefix_wav = "/tmp/chime.wav"
+        with patch.object(homefeed.subprocess, "run", side_effect=[OSError("test"), Mock()]) as process:
+            self.assertTrue(homefeed.speak("Hei", self.settings))
+            self.assertEqual(process.call_args.kwargs["input"], b"ATTENTION: Hei\n")
+
+    def test_startup_greeting_has_no_chime(self):
+        self.settings.prefix_wav = "/tmp/chime.wav"
+        with patch.object(homefeed.subprocess, "run") as process:
+            homefeed.greet_on_startup(self.settings, datetime(2026, 12, 23, 12))
+            self.assertEqual(process.call_count, 1)
+            self.assertEqual(process.call_args.args[0][0], "festival")
+
+    def test_wav_requires_aplay(self):
+        self.settings.prefix_wav = "/tmp/chime.wav"
+        with patch.object(homefeed.shutil, "which", side_effect=lambda n: "/usr/bin/festival" if n == "festival" else None):
+            with self.assertRaisesRegex(ValueError, "aplay"):
+                self.settings.check_speech()
+
+    def test_wav_config_validation(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = pathlib.Path(temp) / "chime.wav"
+            self.settings.prefix_wav = str(path)
+            with patch.object(homefeed.shutil, "which", return_value="/usr/bin/test"):
+                with self.assertRaisesRegex(ValueError, "not found"):
+                    self.settings.check_speech()
+                path.write_bytes(b"not a wav")
+                with self.assertRaisesRegex(ValueError, "RIFF/WAVE"):
+                    self.settings.check_speech()
+                with wave.open(str(path), "wb") as writer:
+                    writer.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+                    writer.writeframes(b"\x00\x00" * 100)
+                self.settings.check_speech()
+
+    def test_bundled_chime(self):
+        with wave.open(str(ROOT / "station-chime.wav"), "rb") as reader:
+            self.assertGreater(reader.getnframes(), 0)
+            self.assertLessEqual(reader.getnframes() / reader.getframerate(), 10)
+
     def test_speech_failure(self):
         with patch.object(homefeed.subprocess, "run", side_effect=OSError("test")):
             self.assertFalse(homefeed.speak("Hei", self.settings))
