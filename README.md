@@ -1,4 +1,4 @@
-# Homefeed 1.4
+# Homefeed 1.4.1
 
 A lightweight Linux daemon that subscribes to MQTT topics over mutual TLS
 (mTLS) and speaks incoming messages sequentially. Python 3, Paho MQTT,
@@ -26,9 +26,45 @@ The source file is `homefeed.py`. The installer copies it as the executable at `
 systemd unit at `~/.config/systemd/user/homefeed.service`, and the default
 config at `~/.config/homefeed/config` (honoring XDG_CONFIG_HOME), copied
 from the bundled `config.example` on first install.
+It also installs the uninstall helper at `~/.local/bin/homefeed-uninstall`.
 It never overwrites an existing configuration and does not start the service.
 If upgrading from the first release, the installer copies existing config.ini
 settings to config if no config file exists yet, retaining the original.
+
+## Uninstall
+
+Run the installed uninstall command as your regular user (no sudo):
+
+```sh
+~/.local/bin/homefeed-uninstall
+```
+
+Alternatively run `./uninstall.sh` from the extracted source directory.
+This also works for earlier versions of Homefeed. It stops and disables
+the systemd user service when the user manager is accessible, removes
+the executable, the unit and the installed uninstall helper. Configuration,
+certificates, the chime and buffered messages are preserved so you can
+reinstall without losing settings.
+
+For a **complete purge**, including the contents of the Homefeed config
+and default state directories, use:
+
+```sh
+./uninstall.sh --purge
+```
+
+Or use `~/.local/bin/homefeed-uninstall --purge` before uninstalling.
+This permanently deletes the configuration, local certificate/key files,
+the example or customized chime and pending announcements in those directories.
+Back them up first if needed. It respects XDG_CONFIG_HOME and XDG_STATE_HOME
+and never deletes certificate files or a custom buffer database stored
+outside the Homefeed directories. External dependencies installed via APT
+are left alone. No other user services are modified.
+
+If the systemd user manager is unavailable, normal uninstall removes the
+unit and default enablement link offline but cannot guarantee a running
+service has stopped. Purge is refused in that case; stop any manually
+running Homefeed process before uninstalling or purging.
 
 ## Configure
 
@@ -346,7 +382,7 @@ python3 -m unittest discover -v
 
 These tests do not need a broker, sound device or installed speech engine.
 The GitHub Actions workflow verifies the source, runs the full unit test
-suite, and smoke-tests installation on Ubuntu 22.04 and 24.04 on pushes
+suite, and smoke-tests installation and uninstallation on Ubuntu 22.04 and 24.04 on pushes
 and pull requests, or when started manually.
 
 See also:

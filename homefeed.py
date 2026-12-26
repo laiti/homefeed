@@ -21,7 +21,7 @@ import time
 import unicodedata
 
 LOG = logging.getLogger("homefeed")
-VERSION = "1.4"
+VERSION = "1.4.1"
 
 
 def config_path():
