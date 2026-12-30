@@ -8,8 +8,16 @@ topics = home/feed
 # Relative certificate paths are resolved relative to this config.
 # Leave ca_file blank to use Linux's system trust store.
 ca_file = ca.pem
+# Leave both blank only if using MQTT username/password without client TLS certs.
 cert_file = client.crt
 key_file = client.key
+# Optional Mosquitto MQTT credentials (not the TLS private-key password).
+# Leave all three blank for certificate-only authentication.
+username =
+password =
+# Alternatively read a single plaintext password from a private file.
+# Do not configure both password and password_file. Paths are relative to config.
+password_file =
 # Blank uses homefeed-<hostname>. Use a unique ID per device.
 client_id =
 qos = 1

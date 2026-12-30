@@ -5,6 +5,7 @@ import wave
 import homefeed
 import pathlib
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch, call, Mock
 
@@ -296,6 +297,123 @@ class HomefeedTests(unittest.TestCase):
         self.assertTrue(context.check_hostname)
         self.assertEqual(context.verify_mode, homefeed.ssl.CERT_REQUIRED)
         self.assertEqual(context.minimum_version, homefeed.ssl.TLSVersion.TLSv1_2)
+
+    
+class MqttAuthenticationTests(unittest.TestCase):
+    def setUp(self):
+        self.settings = homefeed.Settings(ROOT / "config.example")
+        self.settings.ca = None
+
+    def test_default_certificate_only(self):
+        self.assertIsNone(self.settings.mqtt_credentials())
+        with patch.object(homefeed.ssl.SSLContext, "load_cert_chain") as load:
+            self.settings.tls_context()
+        load.assert_called_once()
+
+    def test_legacy_config_without_credentials(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = pathlib.Path(temp) / "config"
+            path.write_text("[mqtt]\nhost=broker.example\ntopics=home/feed\n"
+                            "cert_file=client.crt\nkey_file=client.key\n[speech]\n")
+            self.assertIsNone(homefeed.Settings(path).mqtt_credentials())
+
+    def test_password_with_special_characters(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = pathlib.Path(temp) / "config"
+            path.write_text("[mqtt]\nusername=homefeed\npassword=demo%#;=p@ss\n[speech]\n")
+            self.assertEqual(homefeed.Settings(path).mqtt_credentials(),
+                             ("homefeed", "demo%#;=p@ss"))
+
+    def test_password_file_relative_to_config(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = pathlib.Path(temp) / "config"
+            path.write_text("[mqtt]\nusername=homefeed\npassword_file=secret\n[speech]\n")
+            (path.parent / "secret").write_bytes(" ä%#;=pass \r\n".encode("utf-8"))
+            self.assertEqual(homefeed.Settings(path).mqtt_credentials(),
+                             ("homefeed", " ä%#;=pass "))
+
+    def test_invalid_credentials(self):
+        for username, password, password_file in [
+            ("", "demo", None), ("", "", "secret"), ("homefeed", "", None),
+            ("homefeed", "demo", "secret"), ("homefeed", "one\ntwo", None),
+        ]:
+            with self.subTest(username=username, password_file=password_file):
+                self.settings.username = username
+                self.settings.password = password
+                self.settings.password_file = password_file
+                with self.assertRaises(ValueError):
+                    self.settings.mqtt_credentials()
+
+    def test_invalid_password_file(self):
+        self.settings.username = "homefeed"
+        with tempfile.TemporaryDirectory() as temp:
+            path = pathlib.Path(temp) / "secret"
+            self.settings.password_file = str(path)
+            with self.assertRaises(FileNotFoundError):
+                self.settings.mqtt_credentials()
+            for data in ("", "\n", "one\ntwo\n"):
+                path.write_text(data)
+                with self.assertRaises(ValueError):
+                    self.settings.mqtt_credentials()
+
+    def test_password_only_retains_verified_tls(self):
+        self.settings.username = "homefeed"
+        self.settings.password = "demo"
+        self.settings.cert = self.settings.key = None
+        with patch.object(homefeed.ssl.SSLContext, "load_cert_chain") as load:
+            context = self.settings.tls_context()
+        load.assert_not_called()
+        self.assertTrue(context.check_hostname)
+        self.assertEqual(context.verify_mode, homefeed.ssl.CERT_REQUIRED)
+        self.assertEqual(context.minimum_version, homefeed.ssl.TLSVersion.TLSv1_2)
+
+    def test_client_certificate_and_password(self):
+        self.settings.username = "homefeed"
+        self.settings.password = "demo"
+        with patch.object(homefeed.ssl.SSLContext, "load_cert_chain") as load:
+            context = self.settings.tls_context()
+        load.assert_called_once()
+        self.assertTrue(context.check_hostname)
+        self.assertEqual(self.settings.mqtt_credentials(), ("homefeed", "demo"))
+
+    def test_no_client_auth_rejected(self):
+        self.settings.cert = self.settings.key = None
+        with self.assertRaises(ValueError):
+            self.settings.tls_context()
+
+    def test_incomplete_client_certificate_rejected_even_with_password(self):
+        self.settings.username = "homefeed"
+        self.settings.password = "demo"
+        self.settings.key = None
+        with self.assertRaises(ValueError):
+            self.settings.tls_context()
+
+    def test_paho_login_configured_for_both_supported_versions(self):
+        self.settings.username = "homefeed"
+        self.settings.password = "demo"
+        for version in (1, 2):
+            with self.subTest(paho_version=version):
+                mqtt = SimpleNamespace(Client=Mock(), MQTTv311=4)
+                if version == 2:
+                    mqtt.CallbackAPIVersion = SimpleNamespace(VERSION2=2)
+                context = object()
+                client = homefeed.create_mqtt_client(self.settings, context, mqtt)
+                options = dict(client_id=self.settings.client_id,
+                               clean_session=self.settings.clean_session, protocol=4)
+                if version == 2:
+                    options["callback_api_version"] = 2
+                mqtt.Client.assert_called_once_with(**options)
+                self.assertEqual(client, mqtt.Client.return_value)
+                self.assertEqual(client.method_calls[:2], [
+                    call.tls_set_context(context),
+                    call.username_pw_set("homefeed", "demo")
+                ])
+                client.connect_async.assert_not_called()
+
+    def test_paho_certificate_only_skips_login(self):
+        mqtt = SimpleNamespace(Client=Mock(), MQTTv311=4)
+        client = homefeed.create_mqtt_client(self.settings, object(), mqtt)
+        client.username_pw_set.assert_not_called()
 
 
 class ScheduleTests(unittest.TestCase):

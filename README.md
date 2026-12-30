@@ -1,7 +1,7 @@
-# Homefeed 1.4.1
+# Homefeed 1.5
 
-A lightweight Linux daemon that subscribes to MQTT topics over mutual TLS
-(mTLS) and speaks incoming messages sequentially. Python 3, Paho MQTT,
+A lightweight Linux daemon that subscribes to MQTT topics over TLS
+(with client certificates and/or MQTT username/password) and speaks incoming messages sequentially. Python 3, Paho MQTT,
 Festival and the Finnish Suopuhe voice; no pip, virtualenv or root service.
 
 ## About the code
@@ -78,6 +78,9 @@ topics = home/feed
 ca_file = ca.pem
 cert_file = client.crt
 key_file = client.key
+username =
+password =
+password_file =
 qos = 1
 ```
 
@@ -93,13 +96,71 @@ chmod 600 ~/.config/homefeed/client.key
 ```
 
 A blank ca_file uses the system trust store. The server certificate and
-hostname are always validated; TLS 1.2 or newer and a client certificate
-are required. The broker must trust the client certificate and authorize
+hostname are always validated and TLS 1.2 or newer is required. The broker
+must trust the client certificate (if configured) and authorize
 subscriptions to the specified topic(s). Do not use the literal example
 hostname unless it is your actual broker. An encrypted private key can be
 unlocked using HOMEFEED_KEY_PASSWORD in the program environment; don't put
 passwords on command lines. An ordinary permission-protected unencrypted
 client key is simpler for an unattended service.
+
+## Mosquitto username/password authentication
+
+If Mosquitto requires MQTT credentials, set these in the existing `[mqtt]`
+section:
+
+```ini
+username = homefeed
+password = your-broker-password
+```
+
+Leave cert_file and key_file configured if the broker also requires a
+client certificate. If the broker uses MQTT username/password over TLS
+without requiring a client certificate, set both cert_file and key_file
+to empty values. Keep ca_file configured for a private CA or leave it
+empty to use the system trust store. TLS is never disabled.
+
+For certificate-only authentication, leave username, password and
+password_file blank. Password-only authentication without a username
+is not supported; username/password must be configured together.
+
+For better secret handling, use a separate client-side plaintext file
+instead of putting the actual password in config:
+
+```ini
+username = homefeed
+password =
+password_file = mqtt-password
+```
+
+Create `~/.config/homefeed/mqtt-password` with the actual password as a
+single UTF-8 line, using your text editor, then restrict its permissions:
+
+```sh
+chmod 600 ~/.config/homefeed/config ~/.config/homefeed/mqtt-password
+```
+
+Do not point password_file at the broker's hashed password database.
+It is a client-side file, relative to config unless absolute. Never commit
+it or an actual config containing credentials to Git. The MQTT password
+is separate from HOMEFEED_KEY_PASSWORD, which unlocks an encrypted TLS key.
+Config validation checks the credential settings and files without connecting.
+
+For Mosquitto listeners using both client certificates and credentials,
+the broker must be configured to validate the MQTT login rather than
+automatically map certificate identity to the username. In particular,
+if use_identity_as_username or use_subject_as_username is enabled,
+Mosquitto uses the certificate identity instead. Follow your broker's
+authentication and ACL configuration; do not weaken TLS to fix a login error.
+See https://mosquitto.org/documentation/authentication-methods/ and
+https://mosquitto.org/man/mosquitto-conf-5.html.
+
+Restart Homefeed after editing credentials:
+
+```sh
+systemctl --user restart homefeed.service
+journalctl --user -u homefeed.service -f
+```
 
 ## Audio device and startup greeting
 
@@ -286,8 +347,8 @@ The second validates the config and reads the TLS files (it does not contact
 the broker). The third runs in the foreground; stop with Ctrl+C.
 
 Publish a UTF-8 message to the configured MQTT topic, e.g. using an authorized
-publisher. If you have mosquitto-clients installed, a test using your client
-certificate (only if it is permitted to publish) is:
+publisher. For a certificate-only listener, if you have mosquitto-clients
+installed and the client certificate is permitted to publish, you can test with:
 
 ```sh
 mosquitto_pub -h mqtt.example.net -p 8883 \
@@ -296,6 +357,9 @@ mosquitto_pub -h mqtt.example.net -p 8883 \
     --key ~/.config/homefeed/client.key \
     -t home/feed -q 1 -m "Ovikello soi."
 ```
+
+If the listener requires MQTT credentials, use an authorized publisher with
+those credentials configured securely as well.
 
 ## Background operation
 
@@ -326,6 +390,8 @@ user first. No additional audio server is configured by the installer.
 
 - `topics`: one topic/filter per line, indented continuation lines;
   standard MQTT + and # wildcards are supported.
+- `username`, `password`: optional MQTT login credentials (use both).
+- `password_file`: optional path to a private plaintext client password file instead of the password setting.
 - `client_id`: blank uses homefeed-<hostname>; a stable unique ID is important
   for persistent sessions.
 - `clean_session`: true by default, so old offline messages are not saved
