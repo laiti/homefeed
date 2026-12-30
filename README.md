@@ -1,4 +1,4 @@
-# Homefeed 1.5.1
+# Homefeed 1.5.2
 
 A lightweight Linux daemon that subscribes to MQTT topics over TLS
 (with client certificates and/or MQTT username/password) and speaks incoming messages sequentially. Python 3, Paho MQTT,
@@ -200,9 +200,8 @@ startup_greeting_during_quiet_hours = false
 ```
 
 With a blank audio_device, Homefeed uses the configured speech command
-(the default Festival setup controls playback itself). Starting in 1.5.1,
-Festival's --tts mode receives a private temporary text file by default
-instead of stdin. To route
+(the default Festival setup controls playback itself) with text on stdin.
+To route
 all announcements and the greeting to a specific ALSA output, install the
 optional playback utility:
 
@@ -222,8 +221,12 @@ default` explicitly selects the ALSA default PCM. A plughw PCM is often
 more convenient than raw hw because it can perform format conversion.
 When audio_device is nonempty, Homefeed uses wave_command instead of
 command: the former must read text from stdin in the configured encoding
-and output RIFF/WAV on stdout. Homefeed plays the result with aplay -D,
-without invoking a shell. The same timeout covers synthesis and playback.
+and output PCM RIFF/WAV on stdout. Homefeed 1.5.2 captures the WAV in a
+private seekable temporary stream because text2wave must seek back to
+update the WAV header. It validates that the WAV contains audio frames,
+rewinds it and plays it with aplay -D on the chosen device. No shell is
+invoked. The same timeout covers synthesis and playback. The WAV stream
+is closed automatically and no temporary text file is needed.
 For an alternative voice using eSpeak NG, set wave_command to
 `espeak-ng -v fi --stdin --stdout` and encoding to utf-8.
 The user service needs access to the chosen audio device.
@@ -388,31 +391,40 @@ mosquitto_pub -h mqtt.example.net -p 8883 \
 If the listener requires MQTT credentials, use an authorized publisher with
 those credentials configured securely as well.
 
-### Troubleshooting: chime plays but Festival is silent
+### Troubleshooting: chime plays but speech is silent
 
-If Festival speaks when given a text filename but not with Homefeed's
---test-speech, use the direct Festival playback mode in the existing
-[speech] section of the config:
+If audio_device is set, Homefeed uses text2wave + aplay rather than
+Festival's own playback. Versions before 1.5.2 captured text2wave's
+output using a pipe; the WAV header could remain empty because text2wave
+could not seek back to update it. Upgrade to 1.5.2 and use these settings
+in the existing [speech] section (substitute your actual ALSA PCM):
 
 ```ini
 command = festival --tts --language finnish
-command_input = auto
+command_input = stdin
 encoding = iso-8859-1
-audio_device =
+audio_device = plughw:CARD=USB,DEV=0
+wave_command = text2wave -eval "(language_finnish)" -otype riff
 ```
 
-As of Homefeed 1.5.1, the default auto mode supplies Festival --tts with a
-private temporary text file and automatically removes it after playback.
-The earlier default command order is recognized for existing configs.
-No separate iconv command is needed: Homefeed writes the text using the
-configured encoding.
+Run `~/.local/bin/homefeed --test-speech "Halojata halloo"` again.
+If playback still fails, test synthesis and playback independently
+using a seekable WAV file and the same device:
 
-A nonempty audio_device instead selects the text2wave + aplay path;
-command_input does not affect that path. If the direct Festival command
-works but the selected-device mode does not, temporarily clear audio_device
-to isolate the problem. Keep prefix_wav configured if you want the chime.
-Run `homefeed --test-speech "Halojata halloo"` again. Festival's stderr
-is left visible for troubleshooting.
+```sh
+tmp=$(mktemp --suffix=.wav)
+printf '%s\n' 'Halojata halloo' | iconv -f UTF-8 -t ISO-8859-1 |
+    text2wave -eval '(language_finnish)' -otype riff > "$tmp"
+aplay -D plughw:CARD=USB,DEV=0 "$tmp"
+rm -f -- "$tmp"
+```
+
+Use a PCM listed by aplay -L. Prefer plughw over hw if raw hardware
+does not support the synthesized speech's sample rate or channels.
+If necessary, temporarily clear audio_device to isolate the problem.
+Direct Festival playback uses stdin by default again; command_input =
+file remains an optional fallback if a real text filename is needed.
+Existing command_input = auto is accepted as stdin.
 
 ## Background operation
 
@@ -457,10 +469,9 @@ user first. No additional audio server is configured by the installer.
   `{"message":"Pesukone on valmis."}`.
 - `command`: direct speech synthesizer executable and arguments; no shell,
   pipes or redirections. Default: `festival --tts --language finnish`.
-- `command_input`: direct speech input method, default auto: temporary file
-  for Festival --tts, stdin for other commands. Set file to append the
-  temporary text filename as a final argument, or stdin to pipe the text.
-  Applies when audio_device is blank.
+- `command_input`: direct speech input method, default stdin. Set file
+  to append a private temporary text filename as the final argument.
+  Existing auto is an alias for stdin. Applies when audio_device is blank.
 - `encoding`: ISO-8859-1 for Suopuhe, which preserves Finnish accents.
   Unsupported characters are replaced with question marks.
   For an alternative Finnish voice, install `espeak-ng` and set

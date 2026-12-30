@@ -20,9 +20,10 @@ import tempfile
 import threading
 import time
 import unicodedata
+import wave
 
 LOG = logging.getLogger("homefeed")
-VERSION = "1.5.1"
+VERSION = "1.5.2"
 
 
 def config_path():
@@ -171,7 +172,7 @@ class Settings:
         self.max_chars = s.getint("max_chars", 1000)
         self.timeout = s.getint("timeout", 60)
         self.command = shlex.split(s.get("command", "festival --tts --language finnish"))
-        self.command_input = s.get("command_input", "auto").strip().lower()
+        self.command_input = s.get("command_input", "stdin").strip().lower()
         if self.command_input not in ("auto", "file", "stdin"):
             raise ValueError("speech.command_input must be auto, file or stdin")
         self.encoding = s.get("encoding", "iso-8859-1").strip()
@@ -281,15 +282,12 @@ def play_prefix_wav(settings):
 
 
 def speak_direct(data, settings):
-    """Festival/Suopuhe can require a real filename rather than stdin."""
+    """Pass text via stdin unless explicit file input was requested."""
     command = settings.command.copy()
-    festival_tts = Path(command[0]).name == "festival" and "--tts" in command
-    use_file = (settings.command_input == "file" or
-                (settings.command_input == "auto" and festival_tts))
-    if use_file:
-        # Keep the working --tts --language order for existing default configs.
-        if festival_tts and command[1:] == ["--language", "finnish", "--tts"]:
-            command[1:] = ["--tts", "--language", "finnish"]
+    if Path(command[0]).name == "festival" and command[1:] == ["--language", "finnish", "--tts"]:
+        command[1:] = ["--tts", "--language", "finnish"]
+    # Preserve compatibility with 1.5.1 configs; auto now uses stdin.
+    if settings.command_input == "file":
         # A private, uniquely named file, removed even on error or timeout.
         with tempfile.NamedTemporaryFile(prefix="homefeed-", suffix=".txt") as message:
             message.write(data)
@@ -310,20 +308,31 @@ def speak(text, settings, *, include_prefix=True):
     data = text.encode(settings.encoding, errors="replace") + b"\n"
     try:
         if settings.audio_device:
-            # Synthesize WAV first, then play it on the explicitly selected PCM.
-            # Both commands share one deadline; neither uses a shell.
+            # text2wave writes a provisional header and seeks to offset 0
+            # to update it. A PIPE is not seekable and can leave zero frames.
+            # Use an anonymous, unbuffered temporary WAV (not a text file).
             deadline = time.monotonic() + settings.timeout
-            wave = subprocess.run(settings.wave_command, input=data, timeout=settings.timeout,
-                                  check=True, stdout=subprocess.PIPE).stdout
-            if len(wave) < 12 or wave[:4] != b"RIFF" or wave[8:12] != b"WAVE":
-                LOG.error("wave_command did not produce RIFF/WAVE audio")
-                return False
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                LOG.error("Speech synthesis exceeded the playback deadline")
-                return False
-            subprocess.run(["aplay", "-q", "-D", settings.audio_device], input=wave,
-                           timeout=remaining, check=True, stdout=subprocess.DEVNULL)
+            with tempfile.TemporaryFile(mode="w+b", buffering=0) as output:
+                subprocess.run(settings.wave_command, input=data, timeout=settings.timeout,
+                               check=True, stdout=output)
+                output.seek(0)
+                try:
+                    with wave.open(output, "rb") as wav:
+                        if (wav.getnframes() == 0 or
+                                len(wav.readframes(1)) < wav.getsampwidth() * wav.getnchannels()):
+                            LOG.error("wave_command produced an empty WAV; no speech to play")
+                            return False
+                except (wave.Error, EOFError) as error:
+                    LOG.error("wave_command did not produce valid PCM WAV audio: %s", error)
+                    return False
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    LOG.error("Speech synthesis exceeded the playback deadline")
+                    return False
+                # aplay inherits the descriptor, so rewind the unbuffered file.
+                output.seek(0)
+                subprocess.run(["aplay", "-q", "-D", settings.audio_device], stdin=output,
+                               timeout=remaining, check=True, stdout=subprocess.DEVNULL)
         else:
             speak_direct(data, settings)
         return True

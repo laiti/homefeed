@@ -5,6 +5,8 @@ import wave
 import homefeed
 import pathlib
 import tempfile
+import sys
+import os
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch, call, Mock
@@ -15,9 +17,6 @@ ROOT = pathlib.Path(__file__).parent
 class HomefeedTests(unittest.TestCase):
     def setUp(self):
         self.settings = homefeed.Settings(ROOT / "config.example")
-        # Existing tests exercise explicit stdin mode. File-mode regression
-        # tests below cover the new Festival default.
-        self.settings.command_input = "stdin"
 
     def test_default_config_path(self):
         with patch.dict(homefeed.os.environ, {"XDG_CONFIG_HOME": "/tmp/custom-config"}):
@@ -121,36 +120,80 @@ class HomefeedTests(unittest.TestCase):
             self.assertEqual(settings.wave_command,
                              ["text2wave", "-eval", "(language_finnish)", "-otype", "riff"])
 
-    def test_selected_device_playback(self):
-        self.settings.audio_device = "plughw:CARD=USB,DEV=0"
+    @staticmethod
+    def wave_bytes(frames=b"\x01\x00" * 100):
         wavfile = io.BytesIO()
         with wave.open(wavfile, "wb") as writer:
             writer.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
-            writer.writeframes(b"\x00\x00" * 100)
-        waveform = wavfile.getvalue()
-        with patch.object(homefeed.subprocess, "run",
-                          side_effect=[Mock(stdout=waveform), Mock()]) as process:
-            self.assertTrue(homefeed.speak("Hyvää huomenta", self.settings))
-            synthesis, playback = process.call_args_list
-            self.assertEqual(synthesis.args[0], self.settings.wave_command)
-            self.assertEqual(synthesis.kwargs["input"], "ATTENTION: Hyvää huomenta\n".encode("latin-1"))
-            self.assertEqual(playback.args[0], ["aplay", "-q", "-D", self.settings.audio_device])
-            self.assertEqual(playback.kwargs["input"], waveform)
-            self.assertGreater(playback.kwargs["timeout"], 0)
-            for args in (synthesis, playback):
-                self.assertFalse(args.kwargs.get("shell", False))
+            writer.writeframes(frames)
+        return wavfile.getvalue()
 
-    def test_invalid_wave_not_played(self):
+    def test_selected_device_playback(self):
+        self.settings.audio_device = "plughw:CARD=USB,DEV=0"
+        waveform = self.wave_bytes()
+        files = []
+        def run(argv, **kwargs):
+            if argv[0] == "text2wave":
+                self.assertEqual(argv, self.settings.wave_command)
+                self.assertEqual(kwargs["input"], "ATTENTION: Hyvää huomenta\n".encode("latin-1"))
+                output = kwargs["stdout"]
+                self.assertTrue(output.seekable())
+                files.append(output)
+                output.write(waveform)
+            else:
+                self.assertEqual(argv, ["aplay", "-q", "-D", self.settings.audio_device])
+                self.assertIs(kwargs["stdin"], files[0])
+                # Verify the inherited OS descriptor itself was rewound.
+                self.assertEqual(os.read(kwargs["stdin"].fileno(), len(waveform)), waveform)
+                self.assertGreater(kwargs["timeout"], 0)
+            self.assertFalse(kwargs.get("shell", False))
+        with patch.object(homefeed.subprocess, "run", side_effect=run) as process:
+            self.assertTrue(homefeed.speak("Hyvää huomenta", self.settings))
+            self.assertEqual(process.call_count, 2)
+        self.assertTrue(files[0].closed)
+
+    def test_invalid_or_empty_wave_not_played(self):
         self.settings.audio_device = "default"
-        with patch.object(homefeed.subprocess, "run", return_value=Mock(stdout=b"not a wave")) as process:
-            self.assertFalse(homefeed.speak("Hei", self.settings))
-            self.assertEqual(process.call_count, 1)
+        for waveform in (b"not a wave", self.wave_bytes(b""), self.wave_bytes()[:44]):
+            with self.subTest(waveform=waveform[:12]):
+                def synth(argv, **kwargs):
+                    kwargs["stdout"].write(waveform)
+                with patch.object(homefeed.subprocess, "run", side_effect=synth) as process:
+                    self.assertFalse(homefeed.speak("Hei", self.settings))
+                    self.assertEqual(process.call_count, 1)
 
     def test_aplay_failure(self):
         self.settings.audio_device = "default"
-        with patch.object(homefeed.subprocess, "run", side_effect=[
-            Mock(stdout=b"RIFF\x00\x00\x00\x00WAVE"), OSError("test")]):
+        def run(argv, **kwargs):
+            if argv[0] == "text2wave":
+                kwargs["stdout"].write(self.wave_bytes())
+            else:
+                raise OSError("test")
+        with patch.object(homefeed.subprocess, "run", side_effect=run):
             self.assertFalse(homefeed.speak("Hei", self.settings))
+
+    def test_subprocess_can_seek_back_and_rewrite_wav_header(self):
+        # Reproduce text2wave's provisional header, audio write and seek-back
+        # using a real subprocess. This fails with subprocess.PIPE.
+        self.settings.audio_device = "plughw:CARD=USB,DEV=0"
+        waveform = self.wave_bytes()
+        provisional = self.wave_bytes(b"")
+        code = ("import os, sys; "
+                "assert sys.stdin.buffer.read() == b'ATTENTION: Halojata halloo\\n'; "
+                f"os.write(1, {provisional!r}); "
+                f"os.write(1, {waveform[44:]!r}); "
+                "os.lseek(1, 0, 0); "
+                f"os.write(1, {waveform[:44]!r})")
+        self.settings.wave_command = [sys.executable, "-c", code]
+        real_run = homefeed.subprocess.run
+        def run(argv, **kwargs):
+            if argv[0] == sys.executable:
+                return real_run(argv, **kwargs)
+            self.assertEqual(argv, ["aplay", "-q", "-D", self.settings.audio_device])
+            self.assertEqual(os.read(kwargs["stdin"].fileno(), len(waveform)), waveform)
+        with patch.object(homefeed.subprocess, "run", side_effect=run) as process:
+            self.assertTrue(homefeed.speak("Halojata halloo", self.settings))
+            self.assertEqual(process.call_count, 2)
 
     def test_audio_device_executable_check(self):
         self.settings.audio_device = "default"
@@ -306,8 +349,15 @@ class FestivalInputTests(unittest.TestCase):
     def setUp(self):
         self.settings = homefeed.Settings(ROOT / "config.example")
 
-    def test_default_festival_file_input_and_cleanup(self):
-        self.assertEqual(self.settings.command_input, "auto")
+    def test_default_festival_uses_stdin(self):
+        self.assertEqual(self.settings.command_input, "stdin")
+        with patch.object(homefeed.subprocess, "run") as process:
+            self.assertTrue(homefeed.speak("Hyvää yötä", self.settings))
+        self.assertEqual(process.call_args.args[0], ["festival", "--tts", "--language", "finnish"])
+        self.assertEqual(process.call_args.kwargs["input"], "ATTENTION: Hyvää yötä\n".encode("latin-1"))
+
+    def test_explicit_festival_file_input_and_cleanup(self):
+        self.settings.command_input = "file"
         paths = []
         def check(argv, **kwargs):
             self.assertEqual(argv[:-1], ["festival", "--tts", "--language", "finnish"])
@@ -323,29 +373,28 @@ class FestivalInputTests(unittest.TestCase):
         self.assertEqual(len(paths), 1)
         self.assertFalse(paths[0].exists())
 
-    def test_old_festival_config_uses_file_automatically(self):
-        with tempfile.TemporaryDirectory() as temp:
-            path = pathlib.Path(temp) / "config"
-            path.write_text("[mqtt]\n[speech]\ncommand = festival --language finnish --tts\n")
-            settings = homefeed.Settings(path)
-            def check(argv, **kwargs):
-                self.assertEqual(argv[:-1], ["festival", "--tts", "--language", "finnish"])
-                self.assertEqual(pathlib.Path(argv[-1]).read_bytes(), b"ATTENTION: Halojata halloo\n")
-            with patch.object(homefeed.subprocess, "run", side_effect=check):
-                self.assertTrue(homefeed.speak("Halojata halloo", settings))
+    def test_old_festival_config_and_auto_use_stdin(self):
+        for setting in ("", "command_input = auto\n"):
+            with tempfile.TemporaryDirectory() as temp:
+                path = pathlib.Path(temp) / "config"
+                path.write_text("[mqtt]\n[speech]\ncommand = festival --language finnish --tts\n" + setting)
+                settings = homefeed.Settings(path)
+                with patch.object(homefeed.subprocess, "run") as process:
+                    self.assertTrue(homefeed.speak("Halojata halloo", settings))
+                self.assertEqual(process.call_args.args[0], ["festival", "--tts", "--language", "finnish"])
+                self.assertEqual(process.call_args.kwargs["input"], b"ATTENTION: Halojata halloo\n")
 
-    def test_chime_then_festival_file(self):
+    def test_chime_then_festival_stdin(self):
         self.settings.prefix_wav = "/tmp/example.wav"
-        calls = []
-        def check(argv, **kwargs):
-            calls.append(argv[0])
-            if argv[0] == "festival":
-                self.assertEqual(pathlib.Path(argv[-1]).read_bytes(), b"Halojata halloo\n")
-        with patch.object(homefeed.subprocess, "run", side_effect=check):
+        with patch.object(homefeed.subprocess, "run") as process:
             self.assertTrue(homefeed.speak("Halojata halloo", self.settings))
-        self.assertEqual(calls, ["aplay", "festival"])
+        cue, speech = process.call_args_list
+        self.assertEqual(cue.args[0][0], "aplay")
+        self.assertEqual(speech.args[0][0], "festival")
+        self.assertEqual(speech.kwargs["input"], b"Halojata halloo\n")
 
     def test_cleanup_on_speech_failure(self):
+        self.settings.command_input = "file"
         paths = []
         def fail(argv, **kwargs):
             paths.append(pathlib.Path(argv[-1]))
@@ -356,6 +405,7 @@ class FestivalInputTests(unittest.TestCase):
         self.assertFalse(paths[0].exists())
 
     def test_custom_command_keeps_stdin_in_auto_mode(self):
+        self.settings.command_input = "auto"
         self.settings.command = ["espeak-ng", "-v", "fi", "--stdin"]
         self.settings.encoding = "utf-8"
         with patch.object(homefeed.subprocess, "run") as process:
