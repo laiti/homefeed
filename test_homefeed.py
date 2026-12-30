@@ -15,6 +15,9 @@ ROOT = pathlib.Path(__file__).parent
 class HomefeedTests(unittest.TestCase):
     def setUp(self):
         self.settings = homefeed.Settings(ROOT / "config.example")
+        # Existing tests exercise explicit stdin mode. File-mode regression
+        # tests below cover the new Festival default.
+        self.settings.command_input = "stdin"
 
     def test_default_config_path(self):
         with patch.dict(homefeed.os.environ, {"XDG_CONFIG_HOME": "/tmp/custom-config"}):
@@ -53,7 +56,7 @@ class HomefeedTests(unittest.TestCase):
         with patch.object(homefeed.subprocess, "run") as process:
             self.assertTrue(homefeed.speak(text, self.settings))
             args, kwargs = process.call_args
-            self.assertEqual(args[0], ["festival", "--language", "finnish", "--tts"])
+            self.assertEqual(args[0], ["festival", "--tts", "--language", "finnish"])
             self.assertEqual(kwargs["input"], ("ATTENTION: " + text).encode("latin-1") + b"\n")
             self.assertFalse(kwargs.get("shell", False))
 
@@ -299,6 +302,84 @@ class HomefeedTests(unittest.TestCase):
         self.assertEqual(context.minimum_version, homefeed.ssl.TLSVersion.TLSv1_2)
 
     
+class FestivalInputTests(unittest.TestCase):
+    def setUp(self):
+        self.settings = homefeed.Settings(ROOT / "config.example")
+
+    def test_default_festival_file_input_and_cleanup(self):
+        self.assertEqual(self.settings.command_input, "auto")
+        paths = []
+        def check(argv, **kwargs):
+            self.assertEqual(argv[:-1], ["festival", "--tts", "--language", "finnish"])
+            path = pathlib.Path(argv[-1])
+            paths.append(path)
+            self.assertEqual(path.read_bytes(), 'ATTENTION: Hyvää yötä! "$(whoami)"\n'.encode("latin-1"))
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(kwargs["stdin"], homefeed.subprocess.DEVNULL)
+            self.assertNotIn("input", kwargs)
+            self.assertFalse(kwargs.get("shell", False))
+        with patch.object(homefeed.subprocess, "run", side_effect=check):
+            self.assertTrue(homefeed.speak('Hyvää yötä! "$(whoami)"', self.settings))
+        self.assertEqual(len(paths), 1)
+        self.assertFalse(paths[0].exists())
+
+    def test_old_festival_config_uses_file_automatically(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = pathlib.Path(temp) / "config"
+            path.write_text("[mqtt]\n[speech]\ncommand = festival --language finnish --tts\n")
+            settings = homefeed.Settings(path)
+            def check(argv, **kwargs):
+                self.assertEqual(argv[:-1], ["festival", "--tts", "--language", "finnish"])
+                self.assertEqual(pathlib.Path(argv[-1]).read_bytes(), b"ATTENTION: Halojata halloo\n")
+            with patch.object(homefeed.subprocess, "run", side_effect=check):
+                self.assertTrue(homefeed.speak("Halojata halloo", settings))
+
+    def test_chime_then_festival_file(self):
+        self.settings.prefix_wav = "/tmp/example.wav"
+        calls = []
+        def check(argv, **kwargs):
+            calls.append(argv[0])
+            if argv[0] == "festival":
+                self.assertEqual(pathlib.Path(argv[-1]).read_bytes(), b"Halojata halloo\n")
+        with patch.object(homefeed.subprocess, "run", side_effect=check):
+            self.assertTrue(homefeed.speak("Halojata halloo", self.settings))
+        self.assertEqual(calls, ["aplay", "festival"])
+
+    def test_cleanup_on_speech_failure(self):
+        paths = []
+        def fail(argv, **kwargs):
+            paths.append(pathlib.Path(argv[-1]))
+            raise homefeed.subprocess.TimeoutExpired(argv, 1)
+        with patch.object(homefeed.subprocess, "run", side_effect=fail):
+            self.assertFalse(homefeed.speak("Hei", self.settings))
+        self.assertEqual(len(paths), 1)
+        self.assertFalse(paths[0].exists())
+
+    def test_custom_command_keeps_stdin_in_auto_mode(self):
+        self.settings.command = ["espeak-ng", "-v", "fi", "--stdin"]
+        self.settings.encoding = "utf-8"
+        with patch.object(homefeed.subprocess, "run") as process:
+            self.assertTrue(homefeed.speak("Hyvää yötä", self.settings))
+        self.assertEqual(process.call_args.args[0], self.settings.command)
+        self.assertEqual(process.call_args.kwargs["input"], "ATTENTION: Hyvää yötä\n".encode("utf-8"))
+
+    def test_explicit_file_mode_for_custom_command(self):
+        self.settings.command = ["custom-reader", "--read"]
+        self.settings.command_input = "file"
+        def check(argv, **kwargs):
+            self.assertEqual(argv[:-1], self.settings.command)
+            self.assertEqual(pathlib.Path(argv[-1]).read_bytes(), b"ATTENTION: Hei\n")
+        with patch.object(homefeed.subprocess, "run", side_effect=check):
+            self.assertTrue(homefeed.speak("Hei", self.settings))
+
+    def test_invalid_input_mode(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = pathlib.Path(temp) / "config"
+            path.write_text("[mqtt]\n[speech]\ncommand_input = invalid\n")
+            with self.assertRaisesRegex(ValueError, "command_input"):
+                homefeed.Settings(path)
+
+
 class MqttAuthenticationTests(unittest.TestCase):
     def setUp(self):
         self.settings = homefeed.Settings(ROOT / "config.example")

@@ -1,4 +1,4 @@
-# Homefeed 1.5
+# Homefeed 1.5.1
 
 A lightweight Linux daemon that subscribes to MQTT topics over TLS
 (with client certificates and/or MQTT username/password) and speaks incoming messages sequentially. Python 3, Paho MQTT,
@@ -200,7 +200,9 @@ startup_greeting_during_quiet_hours = false
 ```
 
 With a blank audio_device, Homefeed uses the configured speech command
-unchanged (the default Festival setup controls playback itself). To route
+(the default Festival setup controls playback itself). Starting in 1.5.1,
+Festival's --tts mode receives a private temporary text file by default
+instead of stdin. To route
 all announcements and the greeting to a specific ALSA output, install the
 optional playback utility:
 
@@ -386,6 +388,32 @@ mosquitto_pub -h mqtt.example.net -p 8883 \
 If the listener requires MQTT credentials, use an authorized publisher with
 those credentials configured securely as well.
 
+### Troubleshooting: chime plays but Festival is silent
+
+If Festival speaks when given a text filename but not with Homefeed's
+--test-speech, use the direct Festival playback mode in the existing
+[speech] section of the config:
+
+```ini
+command = festival --tts --language finnish
+command_input = auto
+encoding = iso-8859-1
+audio_device =
+```
+
+As of Homefeed 1.5.1, the default auto mode supplies Festival --tts with a
+private temporary text file and automatically removes it after playback.
+The earlier default command order is recognized for existing configs.
+No separate iconv command is needed: Homefeed writes the text using the
+configured encoding.
+
+A nonempty audio_device instead selects the text2wave + aplay path;
+command_input does not affect that path. If the direct Festival command
+works but the selected-device mode does not, temporarily clear audio_device
+to isolate the problem. Keep prefix_wav configured if you want the chime.
+Run `homefeed --test-speech "Halojata halloo"` again. Festival's stderr
+is left visible for troubleshooting.
+
 ## Background operation
 
 Once foreground tests work:
@@ -427,8 +455,12 @@ user first. No additional audio server is configured by the installer.
 - `json_field`: blank expects plain UTF-8. Set to a top-level string field
   name (e.g. message) for JSON payloads such as
   `{"message":"Pesukone on valmis."}`.
-- `command`: speech synthesizer command accepting stdin; no shell, pipes
-  or redirections. Set executable and arguments here.
+- `command`: direct speech synthesizer executable and arguments; no shell,
+  pipes or redirections. Default: `festival --tts --language finnish`.
+- `command_input`: direct speech input method, default auto: temporary file
+  for Festival --tts, stdin for other commands. Set file to append the
+  temporary text filename as a final argument, or stdin to pipe the text.
+  Applies when audio_device is blank.
 - `encoding`: ISO-8859-1 for Suopuhe, which preserves Finnish accents.
   Unsupported characters are replaced with question marks.
   For an alternative Finnish voice, install `espeak-ng` and set

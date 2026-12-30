@@ -16,12 +16,13 @@ import socket
 import ssl
 import sqlite3
 import subprocess
+import tempfile
 import threading
 import time
 import unicodedata
 
 LOG = logging.getLogger("homefeed")
-VERSION = "1.5"
+VERSION = "1.5.1"
 
 
 def config_path():
@@ -169,7 +170,10 @@ class Settings:
             Path(state_root) / "homefeed" / "buffer.sqlite3")
         self.max_chars = s.getint("max_chars", 1000)
         self.timeout = s.getint("timeout", 60)
-        self.command = shlex.split(s.get("command", "festival --language finnish --tts"))
+        self.command = shlex.split(s.get("command", "festival --tts --language finnish"))
+        self.command_input = s.get("command_input", "auto").strip().lower()
+        if self.command_input not in ("auto", "file", "stdin"):
+            raise ValueError("speech.command_input must be auto, file or stdin")
         self.encoding = s.get("encoding", "iso-8859-1").strip()
         self.prefix = s.get("prefix", "ATTENTION:").strip()
         self.prefix_wav = self.path(s.get("prefix_wav", ""))
@@ -276,12 +280,33 @@ def play_prefix_wav(settings):
         return False
 
 
+def speak_direct(data, settings):
+    """Festival/Suopuhe can require a real filename rather than stdin."""
+    command = settings.command.copy()
+    festival_tts = Path(command[0]).name == "festival" and "--tts" in command
+    use_file = (settings.command_input == "file" or
+                (settings.command_input == "auto" and festival_tts))
+    if use_file:
+        # Keep the working --tts --language order for existing default configs.
+        if festival_tts and command[1:] == ["--language", "finnish", "--tts"]:
+            command[1:] = ["--tts", "--language", "finnish"]
+        # A private, uniquely named file, removed even on error or timeout.
+        with tempfile.NamedTemporaryFile(prefix="homefeed-", suffix=".txt") as message:
+            message.write(data)
+            message.flush()
+            subprocess.run(command + [message.name], stdin=subprocess.DEVNULL,
+                           timeout=settings.timeout, check=True, stdout=subprocess.DEVNULL)
+    else:
+        subprocess.run(command, input=data, timeout=settings.timeout, check=True,
+                       stdout=subprocess.DEVNULL)
+
+
 def speak(text, settings, *, include_prefix=True):
     if include_prefix:
         played = bool(settings.prefix_wav) and play_prefix_wav(settings)
         if not played and settings.prefix:
             text = f"{settings.prefix} {text}"
-    # No shell and no Scheme interpolation: inbound text is only stdin data.
+    # No shell or Scheme interpolation: text is only stdin or file data.
     data = text.encode(settings.encoding, errors="replace") + b"\n"
     try:
         if settings.audio_device:
@@ -300,8 +325,7 @@ def speak(text, settings, *, include_prefix=True):
             subprocess.run(["aplay", "-q", "-D", settings.audio_device], input=wave,
                            timeout=remaining, check=True, stdout=subprocess.DEVNULL)
         else:
-            subprocess.run(settings.command, input=data, timeout=settings.timeout, check=True,
-                           stdout=subprocess.DEVNULL)
+            speak_direct(data, settings)
         return True
     except (OSError, subprocess.SubprocessError) as error:
         LOG.error("Speech failed: %s", error)
