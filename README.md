@@ -31,6 +31,31 @@ It never overwrites an existing configuration and does not start the service.
 If upgrading from the first release, the installer copies existing config.ini
 settings to config if no config file exists yet, retaining the original.
 
+### Audio permissions
+
+On many Linux systems, especially headless installations and systems using
+direct ALSA playback, the user running Homefeed must be a member of the
+`audio` group to access the sound device. Desktop sessions may already
+grant audio access without this group.
+
+Check the current user's group membership:
+
+```sh
+id -nG
+```
+
+If necessary, add the user running Homefeed to the audio group (run this
+while logged in as that user):
+
+```sh
+sudo usermod -aG audio "$USER"
+```
+
+Log out completely and log back in (or reboot) for the new group
+membership to take effect. For a lingering systemd user service, a reboot
+also ensures the user service manager picks up the new membership.
+The installer does not change group membership automatically.
+
 ## Uninstall
 
 Run the installed uninstall command as your regular user (no sudo):
