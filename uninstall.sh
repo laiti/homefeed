@@ -2,10 +2,18 @@
 set -eu
 
 usage() {
-    printf '%s\n' "Usage: homefeed-uninstall [--purge]" \
+    printf '%s\n' "Usage: uninstall.sh [--system] [--purge]" \
         "Remove the current user's Homefeed executable and systemd user unit." \
+        "  --system  Remove the system service instead (requires sudo)." \
         "  --purge   Also delete Homefeed's config, certificates, chime and default state directory."
 }
+
+# The installed system helper is a separate root-owned Python executable.
+# This source wrapper accepts --system first and forwards remaining options.
+if [ "${1:-}" = "--system" ]; then
+    shift
+    exec /usr/bin/python3 "$(dirname "$0")/system_install.py" uninstall "$@"
+fi
 
 purge=false
 case "${1:-}" in

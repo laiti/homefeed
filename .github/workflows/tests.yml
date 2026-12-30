@@ -23,7 +23,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Verify source is present
-        run: test -f homefeed.py && test -f station-chime.wav && test -f uninstall.sh
+        run: test -f homefeed.py && test -f station-chime.wav && test -f uninstall.sh && test -f system_install.py && test -f homefeed-system.service
       - name: Run unit tests
         run: python3 -m unittest discover -v
       - name: Smoke-test installation

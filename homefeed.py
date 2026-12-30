@@ -23,7 +23,7 @@ import unicodedata
 import wave
 
 LOG = logging.getLogger("homefeed")
-VERSION = "1.5.2"
+VERSION = "1.6"
 
 
 def config_path():
