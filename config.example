@@ -29,8 +29,11 @@ ignore_retained = true
 json_field =
 
 [speech]
-# Receives text on stdin. No shell expansion or pipelines.
-command = festival --language finnish --tts
+# Direct speech command; no shell expansion or pipelines.
+command = festival --tts --language finnish
+# auto: Festival --tts receives a temporary file; other commands use stdin.
+# Override with file (append a temporary filename) or stdin.
+command_input = auto
 encoding = iso-8859-1
 # Blank: the speech command controls audio as before. Set an ALSA PCM name
 # (e.g. default, plughw:CARD=USB,DEV=0; list with aplay -L) to select output.
