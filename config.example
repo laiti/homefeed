@@ -31,15 +31,15 @@ json_field =
 [speech]
 # Direct speech command; no shell expansion or pipelines.
 command = festival --tts --language finnish
-# auto: Festival --tts receives a temporary file; other commands use stdin.
-# Override with file (append a temporary filename) or stdin.
-command_input = auto
+# Direct speech input: stdin (default), or file for an engine that needs a filename.
+# Existing command_input = auto is accepted as an alias for stdin.
+command_input = stdin
 encoding = iso-8859-1
 # Blank: the speech command controls audio as before. Set an ALSA PCM name
 # (e.g. default, plughw:CARD=USB,DEV=0; list with aplay -L) to select output.
 audio_device =
 # Used instead of command when audio_device is set. Reads text on stdin,
-# writes RIFF/WAV on stdout. Requires alsa-utils (aplay).
+# writes PCM RIFF/WAV to seekable stdout. Requires alsa-utils (aplay).
 wave_command = text2wave -eval "(language_finnish)" -otype riff
 # One startup greeting, without the normal message prefix.
 startup_greeting_enabled = true
