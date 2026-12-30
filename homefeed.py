@@ -21,7 +21,7 @@ import time
 import unicodedata
 
 LOG = logging.getLogger("homefeed")
-VERSION = "1.4.1"
+VERSION = "1.5"
 
 
 def config_path():
@@ -157,6 +157,9 @@ class Settings:
         self.ca = self.path(m.get("ca_file", ""))
         self.cert = self.path(m.get("cert_file", ""))
         self.key = self.path(m.get("key_file", ""))
+        self.username = m.get("username", "").strip()
+        self.password = m.get("password", "")
+        self.password_file = self.path(m.get("password_file", ""))
         self.json_field = m.get("json_field", "").strip()
         self.queue_size = s.getint("queue_size", 100)
         self.schedule = Schedule(cfg)
@@ -209,14 +212,38 @@ class Settings:
             if header[:4] != b"RIFF" or header[8:12] != b"WAVE":
                 raise ValueError("prefix_wav must be a RIFF/WAVE audio file")
 
+    def mqtt_credentials(self):
+        """Read optional Mosquitto credentials without logging their values."""
+        if self.password and self.password_file:
+            raise ValueError("Set only one of mqtt.password or mqtt.password_file")
+        if not self.username and (self.password or self.password_file):
+            raise ValueError("Set mqtt.username when an MQTT password is configured")
+        if not self.username:
+            return None
+        password = self.password
+        if self.password_file:
+            # One plaintext UTF-8 password. Preserve spaces and punctuation;
+            # remove one editor-added line ending only.
+            with open(self.password_file, encoding="utf-8") as file:
+                password = file.read().removesuffix("\n")
+        if not password or "\n" in password or "\r" in password:
+            raise ValueError("MQTT password must be a nonempty single line")
+        return self.username, password
+
     def tls_context(self):
-        if not self.host or not self.topics or not self.cert or not self.key:
-            raise ValueError("Set mqtt.host, topics, cert_file and key_file")
+        if not self.host or not self.topics:
+            raise ValueError("Set mqtt.host and topics")
+        if bool(self.cert) != bool(self.key):
+            raise ValueError("Set both mqtt.cert_file and key_file, or leave both blank")
+        credentials = self.mqtt_credentials()
+        if not self.cert and credentials is None:
+            raise ValueError("Configure a client certificate/key or MQTT username/password")
         context = ssl.create_default_context(cafile=self.ca)
         context.minimum_version = ssl.TLSVersion.TLSv1_2
-        # Avoid an interactive OpenSSL password prompt in a background service.
-        context.load_cert_chain(self.cert, self.key,
-                                password=lambda: os.environ.get("HOMEFEED_KEY_PASSWORD", ""))
+        if self.cert:
+            # Avoid an interactive OpenSSL password prompt in a background service.
+            context.load_cert_chain(self.cert, self.key,
+                                    password=lambda: os.environ.get("HOMEFEED_KEY_PASSWORD", ""))
         return context
 
 
@@ -313,11 +340,8 @@ class SpeechPlayer:
         return success
 
 
-def run(settings, context):
-    try:
-        import paho.mqtt.client as mqtt
-    except ImportError:
-        raise ValueError("Install python3-paho-mqtt with APT") from None
+def create_mqtt_client(settings, context, mqtt):
+    """Configure TLS and optional MQTT login before the first connection."""
     options = dict(client_id=settings.client_id, clean_session=settings.clean_session,
                    protocol=mqtt.MQTTv311)
     # Debian/Ubuntu ship both Paho 1.x and 2.x depending on release.
@@ -325,8 +349,20 @@ def run(settings, context):
         options["callback_api_version"] = mqtt.CallbackAPIVersion.VERSION2
     client = mqtt.Client(**options)
     client.tls_set_context(context)
+    credentials = settings.mqtt_credentials()
+    if credentials is not None:
+        client.username_pw_set(*credentials)
     client.reconnect_delay_set(min_delay=1, max_delay=60)
     client.enable_logger(LOG)
+    return client
+
+
+def run(settings, context):
+    try:
+        import paho.mqtt.client as mqtt
+    except ImportError:
+        raise ValueError("Install python3-paho-mqtt with APT") from None
+    client = create_mqtt_client(settings, context, mqtt)
     stopping = threading.Event()
     fatal = threading.Event()
     wake = threading.Event()
@@ -447,7 +483,7 @@ def main():
             return 0 if speak(args.test_speech, settings) else 1
         context = settings.tls_context()
         if args.check_config:
-            LOG.info("Configuration and TLS files OK (broker not contacted)")
+            LOG.info("Configuration, MQTT credentials and TLS files OK (broker not contacted)")
             return 0
         return run(settings, context)
     except (OSError, ValueError, LookupError, configparser.Error, sqlite3.Error) as error:

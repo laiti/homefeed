@@ -23,7 +23,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Verify source is present
-        run: test -f homefeed.py && test -f station-chime.wav
+        run: test -f homefeed.py && test -f station-chime.wav && test -f uninstall.sh
       - name: Run unit tests
         run: python3 -m unittest discover -v
       - name: Smoke-test installation
@@ -34,3 +34,5 @@ jobs:
           "$temp_home/.local/bin/homefeed" --version
           test -f "$temp_home/.config/homefeed/config"
           cmp station-chime.wav "$temp_home/.config/homefeed/station-chime.wav"
+          test -x "$temp_home/.local/bin/homefeed-uninstall"
+          test -f "$temp_home/.config/systemd/user/homefeed.service"
