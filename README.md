@@ -1,8 +1,8 @@
-# Homefeed 1.5.2
+# Homefeed 1.6
 
 A lightweight Linux daemon that subscribes to MQTT topics over TLS
 (with client certificates and/or MQTT username/password) and speaks incoming messages sequentially. Python 3, Paho MQTT,
-Festival and the Finnish Suopuhe voice; no pip, virtualenv or root service.
+Festival and the Finnish Suopuhe voice; no pip or virtualenv. Both user and system service modes run unprivileged.
 
 ## About the code
 
@@ -10,17 +10,26 @@ Festival and the Finnish Suopuhe voice; no pip, virtualenv or root service.
 
 ## Install on Ubuntu or Debian
 
-From the extracted directory:
+Install the dependencies from the extracted directory:
 
 ```sh
 sudo apt update
-sudo apt install python3 python3-paho-mqtt festival festvox-suopuhe-lj
-./install.sh
+sudo apt install python3 python3-paho-mqtt festival festvox-suopuhe-lj alsa-utils
 ```
 
 On Ubuntu, the Suopuhe voice is in Universe. If necessary, enable Universe
 with `sudo add-apt-repository universe` and update APT. The package above
 installs the Finnish female voice (LJ).
+
+Choose one installation mode. User mode is suitable for a regular desktop
+account. System mode is recommended for unattended/headless hosts and
+dedicated non-login service accounts.
+
+### User installation (default)
+
+```sh
+./install.sh
+```
 
 The source file is `homefeed.py`. The installer copies it as the executable at `~/.local/bin/homefeed`, a user
 systemd unit at `~/.config/systemd/user/homefeed.service`, and the default
@@ -31,7 +40,95 @@ It never overwrites an existing configuration and does not start the service.
 If upgrading from the first release, the installer copies existing config.ini
 settings to config if no config file exists yet, retaining the original.
 
-### Audio permissions
+### System installation
+
+```sh
+sudo ./install.sh --system
+```
+
+This installs a root-managed systemd service running as an unprivileged
+`homefeed` account. The installer creates a dedicated system user with
+`/usr/sbin/nologin` and a dedicated group if missing. An existing non-login
+homefeed account is reused without changing its shell or home directory.
+A conflicting interactive account or shared homefeed group is refused.
+No login session, lingering, or sudo access for the service user is needed.
+
+| File / directory | Purpose |
+| --- | --- |
+| `/usr/local/bin/homefeed` | Root-owned executable |
+| `/usr/local/bin/homefeed-uninstall` | Root-owned system uninstall helper |
+| `/etc/homefeed/config` | Root-owned config, readable by the homefeed group |
+| `/etc/homefeed/station-chime.wav` | Example WAV chime |
+| `/var/lib/homefeed/buffer.sqlite3` | Persistent message buffer |
+| `/etc/systemd/system/homefeed.service` | System service unit |
+
+The service explicitly uses HOME=/var/lib/homefeed and XDG_STATE_HOME=/var/lib,
+so the default state directory does not depend on the account's passwd home.
+It has audio-group access only for the service through SupplementaryGroups,
+a private temporary directory, read-only system directories and no new
+privileges. It runs with no elevated Linux capabilities. The unit uses ALSA
+directly; set a suitable audio_device (for example a plughw PCM listed by
+aplay -L). Desktop PulseAudio/PipeWire output may require a separate user
+session and is better suited to user mode.
+
+The installer preserves existing system config, chime and buffer. It does
+not start, enable or restart either service. Configure the system copy:
+
+```sh
+sudoedit /etc/homefeed/config
+```
+
+For certificate authentication, install the needed local files (omit those
+not used by your config). Relative paths are resolved under /etc/homefeed:
+
+```sh
+sudo install -o root -g homefeed -m 0640 ca.pem client.crt client.key /etc/homefeed/
+```
+
+Use the same ownership and mode for any separate MQTT password file.
+A system config or password file owned by root with mode 0600 is **not**
+readable by the service; use root:homefeed and mode 0640. Restrict access
+to the dedicated homefeed group. Do not copy secrets into Git.
+
+Validate and start:
+
+```sh
+sudo -u homefeed -g homefeed /usr/local/bin/homefeed --config /etc/homefeed/config --check-config
+sudo systemctl daemon-reload
+sudo systemctl enable --now homefeed.service
+sudo systemctl status homefeed.service
+sudo journalctl -u homefeed.service -f
+```
+
+To test actual audio with the same account and audio group, without a
+login shell or contacting MQTT:
+
+```sh
+sudo systemd-run --wait --pipe --collect \
+    -p User=homefeed -p Group=homefeed -p SupplementaryGroups=audio \
+    --setenv=HOME=/var/lib/homefeed --setenv=XDG_STATE_HOME=/var/lib \
+    /usr/local/bin/homefeed --config /etc/homefeed/config --test-speech "Halojata halloo"
+```
+
+When upgrading from a user installation, stop and disable the old user
+service first (or stop a manually running Homefeed instance). If necessary,
+an administrator can target its running user manager with
+`sudo systemctl --user --machine=homefeed@.host disable --now homefeed.service`.
+Do not run both modes on the same MQTT feed. Existing user settings and data
+are not automatically migrated: copy the desired config, chime and local
+credential files into /etc/homefeed with root:homefeed ownership and mode 0640,
+review absolute/custom paths, and copy any old buffer database into
+/var/lib/homefeed/buffer.sqlite3 **after** the old instance stops cleanly.
+Keep backups and give the buffer homefeed:homefeed ownership and mode 0600.
+Do not overwrite an existing system buffer with another buffer. A custom
+buffer_file in the config must be writable by the service and its parent
+directory accessible. The service uses its own HOME, so review any custom
+Festival user configuration too.
+
+For future updates rerun `sudo ./install.sh --system`, then
+`sudo systemctl daemon-reload && sudo systemctl restart homefeed.service`.
+
+### Audio permissions (user mode)
 
 On many Linux systems, especially headless installations and systems using
 direct ALSA playback, the user running Homefeed must be a member of the
@@ -54,9 +151,33 @@ sudo usermod -aG audio "$USER"
 Log out completely and log back in (or reboot) for the new group
 membership to take effect. For a lingering systemd user service, a reboot
 also ensures the user service manager picks up the new membership.
-The installer does not change group membership automatically.
+The user installer does not change group membership automatically. In system mode the unit grants supplementary audio access.
 
 ## Uninstall
+
+### System mode
+
+```sh
+sudo /usr/local/bin/homefeed-uninstall
+# or from the source directory:
+sudo ./uninstall.sh --system
+```
+
+The system service is stopped and disabled before removal. If the system
+manager is unavailable or stopping/disabling fails, removal is refused.
+The configuration, certificates, chime, persistent buffer and dedicated
+account/group are retained for reinstallation. To explicitly delete
+the system config and default state too, back them up first and use:
+
+```sh
+sudo ./uninstall.sh --system --purge
+# or sudo /usr/local/bin/homefeed-uninstall --purge
+```
+
+Purge does not remove the account/group or follow external paths from the
+configuration. User-mode files and external dependencies are untouched.
+
+### User mode
 
 Run the installed uninstall command as your regular user (no sudo):
 
@@ -93,7 +214,7 @@ running Homefeed process before uninstalling or purging.
 
 ## Configure
 
-Edit `~/.config/homefeed/config`:
+Edit `~/.config/homefeed/config` (user mode) or `/etc/homefeed/config` (system mode). The examples below use user-mode paths and permissions; for system mode use the ownership/permissions documented under System installation:
 
 ```ini
 [mqtt]
@@ -180,7 +301,7 @@ authentication and ACL configuration; do not weaken TLS to fix a login error.
 See https://mosquitto.org/documentation/authentication-methods/ and
 https://mosquitto.org/man/mosquitto-conf-5.html.
 
-Restart Homefeed after editing credentials:
+Restart Homefeed after editing credentials (in system mode use `sudo systemctl restart homefeed.service` and `sudo journalctl -u homefeed.service -f`):
 
 ```sh
 systemctl --user restart homefeed.service
@@ -229,7 +350,7 @@ invoked. The same timeout covers synthesis and playback. The WAV stream
 is closed automatically and no temporary text file is needed.
 For an alternative voice using eSpeak NG, set wave_command to
 `espeak-ng -v fi --stdin --stdout` and encoding to utf-8.
-The user service needs access to the chosen audio device.
+The service needs access to the chosen audio device; system mode grants audio-group access via its unit.
 
 Test through the selected output with:
 ```sh
@@ -428,6 +549,8 @@ Existing command_input = auto is accepted as stdin.
 
 ## Background operation
 
+For system mode use the root-managed commands from System installation
+(without --user). The following commands apply to user mode only.
 Once foreground tests work:
 
 ```sh
