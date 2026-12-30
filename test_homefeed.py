@@ -23,7 +23,9 @@ class HomefeedTests(unittest.TestCase):
             self.assertEqual(homefeed.config_path(), pathlib.Path("/tmp/custom-config/homefeed/config"))
 
     def test_settings(self):
-        self.assertEqual(self.settings.port, 8883)
+        self.assertEqual(self.settings.port, 8886)
+        self.assertEqual(self.settings.transport, "websockets")
+        self.assertEqual(self.settings.websocket_path, "/mqtt")
         self.assertEqual(self.settings.topics, ["home/feed"])
         self.assertEqual(self.settings.cert, str(ROOT.resolve() / "client.crt"))
         self.assertTrue(self.settings.ignore_retained)
@@ -530,12 +532,14 @@ class MqttAuthenticationTests(unittest.TestCase):
                 context = object()
                 client = homefeed.create_mqtt_client(self.settings, context, mqtt)
                 options = dict(client_id=self.settings.client_id,
-                               clean_session=self.settings.clean_session, protocol=4)
+                               clean_session=self.settings.clean_session, protocol=4,
+                               transport="websockets")
                 if version == 2:
                     options["callback_api_version"] = 2
                 mqtt.Client.assert_called_once_with(**options)
                 self.assertEqual(client, mqtt.Client.return_value)
-                self.assertEqual(client.method_calls[:2], [
+                self.assertEqual(client.method_calls[:3], [
+                    call.ws_set_options(path="/mqtt"),
                     call.tls_set_context(context),
                     call.username_pw_set("homefeed", "demo")
                 ])
@@ -545,6 +549,73 @@ class MqttAuthenticationTests(unittest.TestCase):
         mqtt = SimpleNamespace(Client=Mock(), MQTTv311=4)
         client = homefeed.create_mqtt_client(self.settings, object(), mqtt)
         client.username_pw_set.assert_not_called()
+
+
+class MqttTransportTests(unittest.TestCase):
+    def settings(self, mqtt_config=""):
+        with tempfile.TemporaryDirectory() as temp:
+            path = pathlib.Path(temp) / "config"
+            path.write_text("[mqtt]\nhost=broker.example\ntopics=home/feed\n" +
+                            mqtt_config + "\n[speech]\n")
+            return homefeed.Settings(path)
+
+    def test_defaults_without_transport_or_port(self):
+        settings = self.settings()
+        self.assertEqual((settings.transport, settings.port, settings.websocket_path),
+                         ("websockets", 8886, "/mqtt"))
+
+    def test_explicit_port_preserved(self):
+        settings = self.settings("port=443")
+        self.assertEqual((settings.transport, settings.port), ("websockets", 443))
+
+    def test_tcp_transport_has_correct_default_port(self):
+        settings = self.settings("transport=tcp")
+        self.assertEqual((settings.transport, settings.port), ("tcp", 8883))
+        self.assertEqual(self.settings("transport=tcp\nport=9443").port, 9443)
+
+    def test_invalid_transport_and_port_rejected(self):
+        for config in ("transport=ws", "transport=unix", "transport=",
+                       "port=0", "port=65536"):
+            with self.subTest(config=config), self.assertRaises(ValueError):
+                self.settings(config)
+
+    def test_invalid_websocket_path_rejected(self):
+        for path in ("", "mqtt", "wss://broker/mqtt", "/mqtt #frag", "/a b",
+                     "/mqtt#anchor", "/ää"):
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, "websocket_path"):
+                self.settings("websocket_path=" + path)
+
+    def test_custom_path_and_secure_context_with_credentials(self):
+        settings = self.settings("transport=websockets\nport=443\n"
+                                 "websocket_path=/proxy/mqtt?site=demo%20test\n"
+                                 "username=homefeed\npassword=demo")
+        context = settings.tls_context()
+        self.assertTrue(context.check_hostname)
+        self.assertEqual(context.verify_mode, homefeed.ssl.CERT_REQUIRED)
+        self.assertEqual(context.minimum_version, homefeed.ssl.TLSVersion.TLSv1_2)
+        mqtt = SimpleNamespace(Client=Mock(), MQTTv311=4)
+        client = homefeed.create_mqtt_client(settings, context, mqtt)
+        self.assertEqual(mqtt.Client.call_args.kwargs["transport"], "websockets")
+        self.assertEqual(client.method_calls[:3], [
+            call.ws_set_options(path="/proxy/mqtt?site=demo%20test"),
+            call.tls_set_context(context),
+            call.username_pw_set("homefeed", "demo")])
+        client.tls_insecure_set.assert_not_called()
+        client.connect_async.assert_not_called()
+
+    def test_tcp_skips_websocket_options_and_still_requires_tls(self):
+        settings = self.settings("transport=tcp\nwebsocket_path=ignored\n"
+                                 "username=homefeed\npassword=demo")
+        context = settings.tls_context()
+        mqtt = SimpleNamespace(Client=Mock(), MQTTv311=4,
+                               CallbackAPIVersion=SimpleNamespace(VERSION2=2))
+        client = homefeed.create_mqtt_client(settings, context, mqtt)
+        self.assertEqual(mqtt.Client.call_args.kwargs["transport"], "tcp")
+        client.ws_set_options.assert_not_called()
+        client.tls_set_context.assert_called_once_with(context)
+        client.username_pw_set.assert_called_once_with("homefeed", "demo")
+        self.assertTrue(context.check_hostname)
+
 
 
 class ScheduleTests(unittest.TestCase):

@@ -23,7 +23,7 @@ import unicodedata
 import wave
 
 LOG = logging.getLogger("homefeed")
-VERSION = "1.6"
+VERSION = "1.7"
 
 
 def config_path():
@@ -150,7 +150,16 @@ class Settings:
         m = cfg["mqtt"]
         s = cfg["speech"]
         self.host = m.get("host", "").strip()
-        self.port = m.getint("port", 8883)
+        # Both transports always use verified TLS; websockets means WSS.
+        self.transport = m.get("transport", "websockets").strip().lower()
+        if self.transport not in ("websockets", "tcp"):
+            raise ValueError("mqtt.transport must be websockets or tcp (both use TLS)")
+        self.port = m.getint("port", 8886 if self.transport == "websockets" else 8883)
+        self.websocket_path = m.get("websocket_path", "/mqtt").strip()
+        if self.transport == "websockets" and (
+                not self.websocket_path.startswith("/") or "#" in self.websocket_path or
+                any(not 33 <= ord(c) <= 126 for c in self.websocket_path)):
+            raise ValueError("mqtt.websocket_path must be an absolute URL path, e.g. /mqtt, without whitespace or fragments")
         self.topics = [t.strip() for t in m.get("topics", "").splitlines() if t.strip()]
         self.qos = m.getint("qos", 1)
         self.client_id = m.get("client_id", "").strip() or "homefeed-" + socket.gethostname()
@@ -374,13 +383,15 @@ class SpeechPlayer:
 
 
 def create_mqtt_client(settings, context, mqtt):
-    """Configure TLS and optional MQTT login before the first connection."""
+    """Configure transport, mandatory TLS and login before connecting."""
     options = dict(client_id=settings.client_id, clean_session=settings.clean_session,
-                   protocol=mqtt.MQTTv311)
+                   protocol=mqtt.MQTTv311, transport=settings.transport)
     # Debian/Ubuntu ship both Paho 1.x and 2.x depending on release.
     if hasattr(mqtt, "CallbackAPIVersion"):
         options["callback_api_version"] = mqtt.CallbackAPIVersion.VERSION2
     client = mqtt.Client(**options)
+    if settings.transport == "websockets":
+        client.ws_set_options(path=settings.websocket_path)
     client.tls_set_context(context)
     credentials = settings.mqtt_credentials()
     if credentials is not None:
@@ -410,7 +421,8 @@ def run(settings, context):
         if reason != 0:
             LOG.error("Broker rejected connection: %s", reason)
             return
-        LOG.info("Connected to %s:%d", settings.host, settings.port)
+        LOG.info("Connected to %s:%d via %s", settings.host, settings.port,
+                 "WSS" if settings.transport == "websockets" else "MQTT/TLS")
         for topic in settings.topics:
             try:
                 result, _ = c.subscribe(topic, qos=settings.qos)
@@ -461,6 +473,8 @@ def run(settings, context):
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
     try:
+        LOG.info("Connecting to %s:%d via %s", settings.host, settings.port,
+                 "WSS" if settings.transport == "websockets" else "MQTT/TLS")
         client.connect_async(settings.host, settings.port, keepalive=60)
         client.loop_start()
         LOG.info("Homefeed started")

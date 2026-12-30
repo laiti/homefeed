@@ -1,6 +1,6 @@
-# Homefeed 1.6
+# Homefeed 1.7
 
-A lightweight Linux daemon that subscribes to MQTT topics over TLS
+A lightweight Linux daemon that subscribes to MQTT topics over secure WebSockets (WSS) or direct TLS
 (with client certificates and/or MQTT username/password) and speaks incoming messages sequentially. Python 3, Paho MQTT,
 Festival and the Finnish Suopuhe voice; no pip or virtualenv. Both user and system service modes run unprivileged.
 
@@ -219,7 +219,9 @@ Edit `~/.config/homefeed/config` (user mode) or `/etc/homefeed/config` (system m
 ```ini
 [mqtt]
 host = mqtt.example.net
-port = 8883
+transport = websockets
+port = 8886
+websocket_path = /mqtt
 topics = home/feed
 ca_file = ca.pem
 cert_file = client.crt
@@ -249,6 +251,51 @@ hostname unless it is your actual broker. An encrypted private key can be
 unlocked using HOMEFEED_KEY_PASSWORD in the program environment; don't put
 passwords on command lines. An ordinary permission-protected unencrypted
 client key is simpler for an unattended service.
+
+## MQTT transport: secure WebSockets or direct TLS
+
+Homefeed 1.7 defaults to MQTT over secure WebSockets (WSS), on port 8886
+with URL path /mqtt. The equivalent endpoint is
+`wss://mqtt.example.net:8886/mqtt`. Specify the hostname only in host;
+do not include wss://, a port or the URL path in that setting.
+
+The Mosquitto broker or its TLS reverse proxy must expose a compatible
+WebSocket listener at the specified port and path. For example, a
+TLS-enabled native Mosquitto listener uses these settings on the **broker**,
+in addition to its authentication/ACL configuration:
+
+```conf
+listener 8886
+protocol websockets
+certfile /path/to/server-cert.pem
+keyfile /path/to/server-key.pem
+```
+
+This is an illustrative listener fragment, not a complete broker config.
+Keep the existing authentication policy and access controls. If the broker
+requires mutual TLS, retain its client CA and require_certificate settings
+and Homefeed's client certificate/key. See
+https://mosquitto.org/man/mosquitto-conf-5.html for broker configuration.
+
+To use a different WebSocket endpoint (e.g. behind a reverse proxy), change
+port and websocket_path as needed. For example, port 443 and /mqtt.
+TLS 1.2+, certificate validation, client certificates and MQTT credentials
+work with both transports. No plaintext transport is supported.
+
+For a conventional MQTT/TLS listener instead:
+
+```ini
+transport = tcp
+port = 8883
+```
+
+When port is omitted it defaults to 8886 for websockets or 8883 for tcp.
+If transport is omitted it defaults to websockets. **Upgrading from 1.6
+or earlier:** the installer preserves your existing config, including any
+explicit port. To switch to WSS, set transport = websockets and port = 8886
+(or the actual listener port) in the existing [mqtt] section. To continue
+using your old direct TLS listener, explicitly set transport = tcp and
+retain its configured port. There is no automatic transport fallback.
 
 ## Mosquitto username/password authentication
 
@@ -498,8 +545,10 @@ The second validates the config and reads the TLS files (it does not contact
 the broker). The third runs in the foreground; stop with Ctrl+C.
 
 Publish a UTF-8 message to the configured MQTT topic, e.g. using an authorized
-publisher. For a certificate-only listener, if you have mosquitto-clients
-installed and the client certificate is permitted to publish, you can test with:
+publisher. The publisher may use any listener on the same broker with
+permission to publish on the topic. For example, for a separate direct
+MQTT/TLS certificate-only listener (not the WSS port), if mosquitto-clients
+is installed and the certificate is permitted to publish:
 
 ```sh
 mosquitto_pub -h mqtt.example.net -p 8883 \
@@ -510,7 +559,9 @@ mosquitto_pub -h mqtt.example.net -p 8883 \
 ```
 
 If the listener requires MQTT credentials, use an authorized publisher with
-those credentials configured securely as well.
+those credentials configured securely as well. If the server only exposes
+WSS, use a publisher supporting secure MQTT WebSockets and configure its
+port, path, TLS and credentials accordingly.
 
 ### Troubleshooting: chime plays but speech is silent
 
@@ -576,6 +627,9 @@ user first. No additional audio server is configured by the installer.
 
 ## Configuration reference
 
+- `transport`: websockets (default, always WSS) or tcp (direct MQTT/TLS).
+- `port`: broker listener port; defaults to 8886 for websockets, 8883 for tcp.
+- `websocket_path`: WebSocket URL path, default /mqtt; ignored for tcp.
 - `topics`: one topic/filter per line, indented continuation lines;
   standard MQTT + and # wildcards are supported.
 - `username`, `password`: optional MQTT login credentials (use both).

@@ -1,7 +1,11 @@
 [mqtt]
 # MQTT broker hostname must match its TLS server certificate.
 host = mqtt.example.net
-port = 8883
+# websockets = secure WebSockets (WSS); tcp = direct MQTT over TLS.
+transport = websockets
+port = 8886
+# WebSocket URL path only (no scheme or hostname); ignored for tcp.
+websocket_path = /mqtt
 # One MQTT topic/filter per line. Indent additional lines, e.g.
 topics = home/feed
     # home/announcements/+
