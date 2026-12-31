@@ -12,6 +12,9 @@ topics = home/feed
 # Relative certificate paths are resolved relative to this config.
 # Leave ca_file blank to use Linux's system trust store.
 ca_file = ca.pem
+# Strict X.509 checks are enabled by default. Set false only for a trusted
+# legacy/private CA with non-compliant extensions. CA/hostname checks remain on.
+tls_strict = true
 # Leave both blank only if using MQTT username/password without client TLS certs.
 cert_file = client.crt
 key_file = client.key

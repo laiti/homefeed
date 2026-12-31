@@ -23,7 +23,7 @@ import unicodedata
 import wave
 
 LOG = logging.getLogger("homefeed")
-VERSION = "1.7"
+VERSION = "1.8"
 
 
 def config_path():
@@ -165,6 +165,7 @@ class Settings:
         self.client_id = m.get("client_id", "").strip() or "homefeed-" + socket.gethostname()
         self.clean_session = m.getboolean("clean_session", True)
         self.ignore_retained = m.getboolean("ignore_retained", True)
+        self.tls_strict = m.getboolean("tls_strict", True)
         self.ca = self.path(m.get("ca_file", ""))
         self.cert = self.path(m.get("cert_file", ""))
         self.key = self.path(m.get("key_file", ""))
@@ -254,6 +255,15 @@ class Settings:
             raise ValueError("Configure a client certificate/key or MQTT username/password")
         context = ssl.create_default_context(cafile=self.ca)
         context.minimum_version = ssl.TLSVersion.TLSv1_2
+        # Python 3.13 enables strict X.509 validation by default; make the
+        # policy explicit on all supported Python versions. Compatibility
+        # mode removes only the strict flag, never hostname or CA checks.
+        if self.tls_strict:
+            context.verify_flags |= ssl.VERIFY_X509_STRICT
+        else:
+            context.verify_flags &= ~ssl.VERIFY_X509_STRICT
+            LOG.warning("TLS strict X.509 checks are disabled (tls_strict=false); "
+                        "CA and hostname verification remain enabled")
         if self.cert:
             # Avoid an interactive OpenSSL password prompt in a background service.
             context.load_cert_chain(self.cert, self.key,
