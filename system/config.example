@@ -46,11 +46,16 @@ command = festival --tts --language finnish
 # Existing command_input = auto is accepted as an alias for stdin.
 command_input = stdin
 encoding = iso-8859-1
-# Blank: the speech command controls audio as before. Set an ALSA PCM name
+# Blank with zero speech gain: the speech command controls audio as before.
+# Set an ALSA PCM name
 # (e.g. default, plughw:CARD=USB,DEV=0; list with aplay -L) to select output.
 audio_device =
-# Used instead of command when audio_device is set. Reads text on stdin,
-# writes PCM RIFF/WAV to seekable stdout. Requires alsa-utils (aplay).
+# Speech-only gain in decibels (-30 to +30). 0 preserves existing behavior.
+# Try 6 or 9 for quiet Festival speech. The WAV chime is not amplified.
+# Nonzero gain uses wave_command and aplay (default PCM if audio_device is blank).
+speech_gain_db = 0
+# Used instead of command when audio_device or speech gain is configured.
+# Reads stdin; outputs PCM RIFF/WAV (16-bit PCM for gain). Requires alsa-utils.
 wave_command = text2wave -eval "(language_finnish)" -otype riff
 # One startup greeting, without the normal message prefix.
 startup_greeting_enabled = true
