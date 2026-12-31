@@ -9,6 +9,10 @@ websocket_path = /mqtt
 # One MQTT topic/filter per line. Indent additional lines, e.g.
 topics = home/feed
     # home/announcements/+
+# homefeed-send publishes to this exact topic. Blank uses one concrete topics entry.
+publish_topic =
+# Publish with broker acknowledgement by default; messages are never retained.
+publish_qos = 1
 # Relative certificate paths are resolved relative to this config.
 # Leave ca_file blank to use Linux's system trust store.
 ca_file = ca.pem

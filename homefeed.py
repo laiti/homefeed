@@ -16,14 +16,16 @@ import socket
 import ssl
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import threading
 import time
 import unicodedata
 import wave
+import uuid
 
 LOG = logging.getLogger("homefeed")
-VERSION = "1.8.1"
+VERSION = "1.9"
 
 
 def config_path():
@@ -142,12 +144,14 @@ class Outbox:
 
 
 class Settings:
-    def __init__(self, filename):
+    def __init__(self, filename, *, sender=False):
         self.filename = Path(filename).expanduser().resolve()
         cfg = configparser.ConfigParser(interpolation=None)
         with self.filename.open(encoding="utf-8") as file:
             cfg.read_file(file)
         m = cfg["mqtt"]
+        if sender and not cfg.has_section("speech"):
+            cfg.add_section("speech")
         s = cfg["speech"]
         self.host = m.get("host", "").strip()
         # Both transports always use verified TLS; websockets means WSS.
@@ -162,6 +166,8 @@ class Settings:
             raise ValueError("mqtt.websocket_path must be an absolute URL path, e.g. /mqtt, without whitespace or fragments")
         self.topics = [t.strip() for t in m.get("topics", "").splitlines() if t.strip()]
         self.qos = m.getint("qos", 1)
+        self.publish_topic = m.get("publish_topic", "").strip()
+        self.publish_qos = m.getint("publish_qos", 1)
         self.client_id = m.get("client_id", "").strip() or "homefeed-" + socket.gethostname()
         self.clean_session = m.getboolean("clean_session", True)
         self.ignore_retained = m.getboolean("ignore_retained", True)
@@ -173,13 +179,19 @@ class Settings:
         self.password = m.get("password", "")
         self.password_file = self.path(m.get("password_file", ""))
         self.json_field = m.get("json_field", "").strip()
+        self.max_chars = s.getint("max_chars", 1000)
+        if not 1 <= self.port <= 65535 or self.qos not in (0, 1, 2) or self.publish_qos not in (0, 1, 2):
+            raise ValueError("Invalid MQTT port or QoS")
+        if self.max_chars < 1:
+            raise ValueError("max_chars must be positive")
+        if sender:
+            return  # Publishing has no speech, scheduler or disk-buffer dependencies.
         self.queue_size = s.getint("queue_size", 100)
         self.schedule = Schedule(cfg)
         self.buffer_size = cfg.getint("schedule", "buffer_size", fallback=1000)
         state_root = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local/state")
         self.buffer_file = self.path(cfg.get("schedule", "buffer_file", fallback="")) or str(
             Path(state_root) / "homefeed" / "buffer.sqlite3")
-        self.max_chars = s.getint("max_chars", 1000)
         self.timeout = s.getint("timeout", 60)
         self.command = shlex.split(s.get("command", "festival --tts --language finnish"))
         self.command_input = s.get("command_input", "stdin").strip().lower()
@@ -204,8 +216,6 @@ class Settings:
             raise ValueError("speech.command must not be empty")
         if min(self.queue_size, self.buffer_size, self.max_chars, self.timeout) < 1:
             raise ValueError("queue_size, buffer_size, max_chars and timeout must be positive")
-        if not 1 <= self.port <= 65535 or self.qos not in (0, 1, 2):
-            raise ValueError("Invalid MQTT port or QoS")
 
     def path(self, value):
         if not value.strip():
@@ -245,9 +255,9 @@ class Settings:
             raise ValueError("MQTT password must be a nonempty single line")
         return self.username, password
 
-    def tls_context(self):
-        if not self.host or not self.topics:
-            raise ValueError("Set mqtt.host and topics")
+    def tls_context(self, *, require_topics=True):
+        if not self.host or (require_topics and not self.topics):
+            raise ValueError("Set mqtt.host and topics" if require_topics else "Set mqtt.host")
         if bool(self.cert) != bool(self.key):
             raise ValueError("Set both mqtt.cert_file and key_file, or leave both blank")
         credentials = self.mqtt_credentials()
@@ -392,9 +402,10 @@ class SpeechPlayer:
         return success
 
 
-def create_mqtt_client(settings, context, mqtt):
+def create_mqtt_client(settings, context, mqtt, *, client_id=None, clean_session=None):
     """Configure transport, mandatory TLS and login before connecting."""
-    options = dict(client_id=settings.client_id, clean_session=settings.clean_session,
+    options = dict(client_id=client_id or settings.client_id,
+                   clean_session=settings.clean_session if clean_session is None else clean_session,
                    protocol=mqtt.MQTTv311, transport=settings.transport)
     # Debian/Ubuntu ship both Paho 1.x and 2.x depending on release.
     if hasattr(mqtt, "CallbackAPIVersion"):
@@ -524,6 +535,100 @@ def run(settings, context):
     return 1 if fatal.is_set() else 0
 
 
+def prepare_publication(settings, text, topic=None):
+    """Choose one concrete topic and prepare the receiver's expected payload."""
+    if topic is None:
+        topic = settings.publish_topic
+        if not topic and len(settings.topics) == 1:
+            topic = settings.topics[0]
+    if not topic or any(char in topic for char in ("+", "#", "\x00")):
+        raise ValueError("Set mqtt.publish_topic or --topic to one concrete MQTT topic (no wildcards)")
+    if len(topic.encode("utf-8")) > 65535:
+        raise ValueError("MQTT publish topic is too long")
+    payload = (json.dumps({settings.json_field: text}, ensure_ascii=False)
+               if settings.json_field else text).encode("utf-8")
+    if not message_text(payload, settings):
+        raise ValueError("Announcement must not be empty")
+    return topic, payload
+
+
+def publish_message(settings, context, mqtt, topic, payload, timeout=15):
+    """Publish once, waiting for CONNACK and the MQTT publish completion."""
+    # Do not disconnect the receiver by reusing its configured client ID.
+    client = create_mqtt_client(settings, context, mqtt,
+                                client_id="hfsend-" + uuid.uuid4().hex[:16],
+                                clean_session=True)
+    connack = []
+    def connected(c, userdata, flags, reason, *rest):
+        connack.append(reason)
+
+    client.on_connect = connected
+    deadline = time.monotonic() + timeout
+
+    def wait_until(predicate, description):
+        while not predicate():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("Timed out waiting for " + description)
+            result = client.loop(timeout=min(1.0, remaining))
+            if result != mqtt.MQTT_ERR_SUCCESS and not predicate():
+                raise RuntimeError(f"MQTT connection lost while waiting for {description} (code {result})")
+
+    try:
+        # Paho 2.x supports a public connect_timeout; 1.x uses its own default.
+        if hasattr(client, "connect_timeout"):
+            client.connect_timeout = timeout
+        result = client.connect(settings.host, settings.port, keepalive=60)
+        if result != mqtt.MQTT_ERR_SUCCESS:
+            raise RuntimeError(f"MQTT connection failed (code {result})")
+        wait_until(lambda: bool(connack), "broker connection acknowledgement")
+        if connack[0] != 0:
+            raise RuntimeError(f"Broker rejected MQTT connection: {connack[0]}")
+        if time.monotonic() >= deadline:
+            raise TimeoutError("Timed out before publishing")
+        info = client.publish(topic, payload, qos=settings.publish_qos, retain=False)
+        if info.rc != mqtt.MQTT_ERR_SUCCESS:
+            raise RuntimeError(f"MQTT publish failed (code {info.rc})")
+        wait_until(info.is_published, "publish completion")
+    finally:
+        try:
+            client.disconnect()
+        except (OSError, RuntimeError):
+            pass
+
+
+def send_main(argv=None):
+    parser = argparse.ArgumentParser(prog="homefeed-send",
+                                     description="Publish one greeting to the Homefeed MQTT feed")
+    parser.add_argument("--config", type=Path, default=config_path(),
+                        help="configuration file (default: ~/.config/homefeed/config)")
+    parser.add_argument("--topic", help="override mqtt.publish_topic or single subscription topic")
+    parser.add_argument("--timeout", type=int, default=15,
+                        help="connection/publish confirmation timeout in seconds (default: 15)")
+    parser.add_argument("--version", action="version", version=VERSION)
+    parser.add_argument("message", help="message to publish, quoted if it contains spaces")
+    args = parser.parse_args(argv)
+    if args.timeout < 1:
+        parser.error("--timeout must be positive")
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+    try:
+        settings = Settings(args.config, sender=True)
+        topic, payload = prepare_publication(settings, args.message, args.topic)
+        context = settings.tls_context(require_topics=False)
+        try:
+            import paho.mqtt.client as mqtt
+        except ImportError:
+            raise RuntimeError("Install python3-paho-mqtt with APT") from None
+        publish_message(settings, context, mqtt, topic, payload, args.timeout)
+        print(f"Published to {topic} (QoS {settings.publish_qos})")
+        return 0
+    except Exception as error:
+        # Paho WebSocket/TLS exceptions vary by release. Report the actual
+        # connection error rather than silently retrying an announcement.
+        LOG.error("Send failed: %s", error)
+        return 1
+
+
 def main():
     parser = argparse.ArgumentParser(description="Homefeed — MQTT announcements aloud")
     parser.add_argument("--config", type=Path, default=config_path(), help="alternative configuration file")
@@ -549,4 +654,8 @@ def main():
 
 
 if __name__ == "__main__":
+    if Path(sys.argv[0]).name == "homefeed-send":
+        raise SystemExit(send_main())
+    if sys.argv[1:2] == ["--send"]:
+        raise SystemExit(send_main(sys.argv[2:]))
     raise SystemExit(main())

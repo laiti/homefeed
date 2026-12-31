@@ -51,17 +51,18 @@ class SystemInstallTests(unittest.TestCase):
         self.install()
         i = self.installation
         self.assertEqual(i.executable.read_bytes(), (ROOT / "homefeed.py").read_bytes())
+        self.assertEqual(i.sender.read_bytes(), (ROOT / "homefeed.py").read_bytes())
         self.assertEqual(i.helper.read_bytes(), (ROOT / "system_install.py").read_bytes())
         self.assertEqual(i.unit.read_bytes(), (ROOT / "system/homefeed-system.service").read_bytes())
         self.assertEqual((i.config / "config").read_bytes(), (ROOT / "system/config.example").read_bytes())
         self.assertEqual((i.config / "station-chime.wav").read_bytes(), (ROOT / "media/station-chime.wav").read_bytes())
         for path, mode in [(i.config, 0o750), (i.config/"config", 0o640),
                            (i.config/"station-chime.wav", 0o640), (i.state, 0o700),
-                           (i.unit, 0o644), (i.executable, 0o755), (i.helper, 0o755)]:
+                           (i.unit, 0o644), (i.executable, 0o755), (i.sender, 0o755), (i.helper, 0o755)]:
             self.assertEqual(path.stat().st_mode & 0o777, mode)
         self.chown.assert_has_calls([call(i.config, 0, 188), call(i.state, 187, 188)])
         self.assertEqual([x.args[1:] for x in self.fchown.call_args_list],
-                         [(0, 188), (0, 188), (0, 0), (0, 0), (0, 0)])
+                         [(0, 188), (0, 188), (0, 0), (0, 0), (0, 0), (0, 0)])
 
     def test_service_uses_unprivileged_account_and_correct_paths(self):
         self.install()
@@ -93,7 +94,7 @@ class SystemInstallTests(unittest.TestCase):
         (i.config/"client.key").write_text("secret")
         manager = self.mock_systemctl()
         self.uninstall()
-        for path in (i.executable, i.helper, i.unit):
+        for path in (i.executable, i.sender, i.helper, i.unit):
             self.assertFalse(path.exists())
         self.assertTrue((i.config/"client.key").is_file())
         self.assertEqual((i.state/"buffer.sqlite3").read_text(), "pending")

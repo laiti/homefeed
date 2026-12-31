@@ -50,6 +50,7 @@ esac
             (self.config / name).write_text("certificate test file")
         (self.app_state / "buffer.sqlite3").write_text("pending messages")
         self.executable = self.home / ".local/bin/homefeed"
+        self.sender = self.home / ".local/bin/homefeed-send"
         self.helper = self.home / ".local/bin/homefeed-uninstall"
         self.unit = self.cfg / "systemd/user/homefeed.service"
         self.want = self.unit.parent / "default.target.wants/homefeed.service"
@@ -69,6 +70,7 @@ esac
 
     def assert_removed(self):
         self.assertFalse(self.executable.exists())
+        self.assertFalse(self.sender.exists())
         self.assertFalse(self.helper.exists())
         self.assertFalse(self.unit.exists())
         self.assertFalse(self.want.is_symlink())
@@ -81,6 +83,7 @@ esac
 
     def test_installed_uninstall_helper_preserves_data(self):
         self.assertTrue(self.helper.is_file())
+        self.assertTrue(self.sender.is_file())
         self.uninstall(installed=True)
         self.assert_removed()
         self.assert_preserved()
