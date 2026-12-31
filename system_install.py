@@ -88,8 +88,8 @@ class SystemInstallation:
         self.unit = root / "etc/systemd/system/homefeed.service"
 
     def install(self):
-        for name in ("homefeed.py", "system_install.py", "homefeed-system.service",
-                     "config.example", "station-chime.wav"):
+        for name in ("homefeed.py", "system_install.py", "system/homefeed-system.service",
+                     "system/config.example", "media/station-chime.wav"):
             if not (self.source / name).is_file():
                 raise ValueError(f"Missing source file: {name}")
         # Refuse non-standard paths before creating accounts or copying files.
@@ -99,13 +99,13 @@ class SystemInstallation:
         uid, gid = service_identity()
         ensure_directory(self.config, 0, gid, 0o750)
         ensure_directory(self.state, uid, gid, 0o700)
-        install_file(self.source / "config.example", self.config / "config",
+        install_file(self.source / "system/config.example", self.config / "config",
                      0, gid, 0o640, preserve=True)
-        install_file(self.source / "station-chime.wav", self.config / "station-chime.wav",
+        install_file(self.source / "media/station-chime.wav", self.config / "station-chime.wav",
                      0, gid, 0o640, preserve=True)
         install_file(self.source / "homefeed.py", self.executable, 0, 0, 0o755)
         install_file(self.source / "system_install.py", self.helper, 0, 0, 0o755)
-        install_file(self.source / "homefeed-system.service", self.unit, 0, 0, 0o644)
+        install_file(self.source / "system/homefeed-system.service", self.unit, 0, 0, 0o644)
         print("Homefeed system service installed (not started).")
         print("Edit /etc/homefeed/config and install credentials readable by homefeed.")
         print("Then run: sudo systemctl daemon-reload")

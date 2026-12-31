@@ -1,4 +1,4 @@
-# Homefeed 1.8
+# Homefeed 1.8.1
 
 A lightweight Linux daemon that subscribes to MQTT topics over secure WebSockets (WSS) or direct TLS
 (with client certificates and/or MQTT username/password) and speaks incoming messages sequentially. Python 3, Paho MQTT,
@@ -7,6 +7,33 @@ Festival and the Finnish Suopuhe voice; no pip or virtualenv. Both user and syst
 ## About the code
 
 100% vibe coded.
+
+## Source tree
+
+```text
+homefeed.py
+install.sh
+uninstall.sh
+system_install.py
+media/
+    station-chime.wav
+system/
+    config.example
+    homefeed.service
+    homefeed-system.service
+tests/
+    __init__.py
+    homefeed.py
+    system_install.py
+    tls_compatibility.py
+    uninstall.py
+.github/workflows/
+    tests.yml
+```
+
+These subdirectories organize source files only. Installed configuration,
+chime, service units, executable and buffered messages keep their existing
+locations. The installers handle the source paths automatically.
 
 ## Install on Ubuntu or Debian
 
@@ -34,7 +61,7 @@ dedicated non-login service accounts.
 The source file is `homefeed.py`. The installer copies it as the executable at `~/.local/bin/homefeed`, a user
 systemd unit at `~/.config/systemd/user/homefeed.service`, and the default
 config at `~/.config/homefeed/config` (honoring XDG_CONFIG_HOME), copied
-from the bundled `config.example` on first install.
+from the bundled `system/config.example` on first install.
 It also installs the uninstall helper at `~/.local/bin/homefeed-uninstall`.
 It never overwrites an existing configuration and does not start the service.
 If upgrading from the first release, the installer copies existing config.ini
@@ -452,7 +479,7 @@ missing settings use the defaults, and the installer preserves your config.
 
 ## Speech prefix
 
-The `[speech]` section of `config.example` contains:
+The `[speech]` section of `system/config.example` contains:
 
 ```ini
 prefix = ATTENTION:
@@ -474,7 +501,7 @@ no prefix setting, the default is applied without editing the file.
 
 Instead of saying the text prefix, Homefeed can play a short alert sound,
 just like a public-address announcement. An original example chime,
-`station-chime.wav`, is included and installed alongside your config
+`media/station-chime.wav`, is included and installed alongside your config
 without overwriting an existing file of the same name.
 
 Install the playback utility if it is not already present:
@@ -726,6 +753,10 @@ not guaranteed. No extra application-level MQTT acknowledgment is sent.
 ```sh
 python3 -m unittest discover -v
 ```
+
+Tests are discovered through the tests package even though module
+filenames do not begin with test_. To run just one module, use for example
+`python3 -m unittest tests.tls_compatibility -v`.
 
 These tests do not need a broker, sound device or installed speech engine.
 The GitHub Actions workflow verifies the source, runs the full unit test
