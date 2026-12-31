@@ -1,4 +1,4 @@
-# Homefeed 1.7
+# Homefeed 1.8
 
 A lightweight Linux daemon that subscribes to MQTT topics over secure WebSockets (WSS) or direct TLS
 (with client certificates and/or MQTT username/password) and speaks incoming messages sequentially. Python 3, Paho MQTT,
@@ -224,6 +224,7 @@ port = 8886
 websocket_path = /mqtt
 topics = home/feed
 ca_file = ca.pem
+tls_strict = true
 cert_file = client.crt
 key_file = client.key
 username =
@@ -251,6 +252,38 @@ hostname unless it is your actual broker. An encrypted private key can be
 unlocked using HOMEFEED_KEY_PASSWORD in the program environment; don't put
 passwords on command lines. An ordinary permission-protected unencrypted
 client key is simpler for an unattended service.
+
+### TLS compatibility with legacy private CAs
+
+Homefeed 1.8 explicitly enables strict X.509 verification on all supported
+Python versions by default (Python 3.13 already enables it by default).
+Some older private CA certificates lack standards-required extensions,
+such as Key Usage, and can be rejected despite working with curl or older
+Python versions. For example, the connection can fail with:
+
+```text
+CERTIFICATE_VERIFY_FAILED: CA cert does not include key usage extension
+```
+
+The preferred solution is to reissue the CA certificate with compliant
+extensions and update the trust chain as needed. If you control and trust
+the legacy private CA and cannot replace it yet, opt into compatibility
+mode in the existing [mqtt] section:
+
+```ini
+tls_strict = false
+```
+
+This clears only OpenSSL's VERIFY_X509_STRICT flag. The broker certificate
+chain is still verified against the configured CA/system trust store,
+hostname verification stays on, TLS 1.2+ is required, and client
+certificate/username/password authentication is unchanged. There is no
+automatic retry with weakened verification. The setting applies to both
+secure WebSockets and direct MQTT/TLS, and a warning is logged when used.
+Restore tls_strict = true once the CA has been corrected.
+
+See https://docs.python.org/3.13/library/ssl.html#ssl.create_default_context
+for Python's strict verification policy.
 
 ## MQTT transport: secure WebSockets or direct TLS
 
@@ -630,6 +663,9 @@ user first. No additional audio server is configured by the installer.
 - `transport`: websockets (default, always WSS) or tcp (direct MQTT/TLS).
 - `port`: broker listener port; defaults to 8886 for websockets, 8883 for tcp.
 - `websocket_path`: WebSocket URL path, default /mqtt; ignored for tcp.
+- `tls_strict`: strict X.509 validation (true by default). False allows
+  traffic with trusted legacy CA certificates that fail strict checks,
+  without disabling CA or hostname verification.
 - `topics`: one topic/filter per line, indented continuation lines;
   standard MQTT + and # wildcards are supported.
 - `username`, `password`: optional MQTT login credentials (use both).
