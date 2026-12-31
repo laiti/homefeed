@@ -1,0 +1,83 @@
+[mqtt]
+# MQTT broker hostname must match its TLS server certificate.
+host = mqtt.example.net
+# websockets = secure WebSockets (WSS); tcp = direct MQTT over TLS.
+transport = websockets
+port = 8886
+# WebSocket URL path only (no scheme or hostname); ignored for tcp.
+websocket_path = /mqtt
+# One MQTT topic/filter per line. Indent additional lines, e.g.
+topics = home/feed
+    # home/announcements/+
+# Relative certificate paths are resolved relative to this config.
+# Leave ca_file blank to use Linux's system trust store.
+ca_file = ca.pem
+# Strict X.509 checks are enabled by default. Set false only for a trusted
+# legacy/private CA with non-compliant extensions. CA/hostname checks remain on.
+tls_strict = true
+# Leave both blank only if using MQTT username/password without client TLS certs.
+cert_file = client.crt
+key_file = client.key
+# Optional Mosquitto MQTT credentials (not the TLS private-key password).
+# Leave all three blank for certificate-only authentication.
+username =
+password =
+# Alternatively read a single plaintext password from a private file.
+# Do not configure both password and password_file. Paths are relative to config.
+password_file =
+# Blank uses homefeed-<hostname>. Use a unique ID per device.
+client_id =
+qos = 1
+# Set false for a persistent MQTT session (broker must support it).
+clean_session = true
+# Avoid speaking retained messages on subscription/reconnect.
+ignore_retained = true
+# Blank = plain UTF-8 text; use e.g. message for {"message":"Hei!"}.
+json_field =
+
+[speech]
+# Direct speech command; no shell expansion or pipelines.
+command = festival --tts --language finnish
+# Direct speech input: stdin (default), or file for an engine that needs a filename.
+# Existing command_input = auto is accepted as an alias for stdin.
+command_input = stdin
+encoding = iso-8859-1
+# Blank: the speech command controls audio as before. Set an ALSA PCM name
+# (e.g. default, plughw:CARD=USB,DEV=0; list with aplay -L) to select output.
+audio_device =
+# Used instead of command when audio_device is set. Reads text on stdin,
+# writes PCM RIFF/WAV to seekable stdout. Requires alsa-utils (aplay).
+wave_command = text2wave -eval "(language_finnish)" -otype riff
+# One startup greeting, without the normal message prefix.
+startup_greeting_enabled = true
+startup_greeting = Homefeed version {version} activated.
+# Set true to announce even during configured quiet hours.
+startup_greeting_during_quiet_hours = false
+# Spoken before each normal message, and once before each buffered batch.
+# A separating space is added automatically; leave blank to disable.
+prefix = ATTENTION:
+# Optional WAV chime instead of the spoken prefix. Relative to this config.
+# Set to station-chime.wav to enable the included example. Requires alsa-utils.
+# If playback fails at runtime, the spoken prefix is used as a fallback.
+prefix_wav =
+# Maximum number of announcements waiting to be spoken.
+queue_size = 100
+max_chars = 1000
+# Maximum duration of an individual synthesis/playback, in seconds.
+timeout = 60
+
+[schedule]
+# Local system clock, 24-hour HH:MM. Weekends mean Saturday and Sunday.
+# Each evening uses that day's quiet_start; each morning uses that day's
+# quiet_end and buffer_read time. Friday night therefore ends Saturday at 09:00.
+enabled = true
+weekday_quiet_start = 22:00
+weekday_quiet_end = 08:00
+weekday_buffer_read = 08:00
+weekend_quiet_start = 22:00
+weekend_quiet_end = 09:00
+weekend_buffer_read = 09:00
+# Maximum number of deferred messages (plus any live backlog moved at night).
+buffer_size = 1000
+# Blank uses ~/.local/state/homefeed/buffer.sqlite3 (XDG_STATE_HOME aware).
+buffer_file =
