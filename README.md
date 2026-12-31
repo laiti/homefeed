@@ -1,4 +1,4 @@
-# Homefeed 1.9
+# Homefeed 1.10
 
 A lightweight Linux daemon that subscribes to MQTT topics over secure WebSockets (WSS) or direct TLS
 (with client certificates and/or MQTT username/password) and speaks incoming messages sequentially. Python 3, Paho MQTT,
@@ -26,6 +26,7 @@ tests/
     __init__.py
     homefeed.py
     sender.py
+    speech_gain.py
     system_install.py
     tls_compatibility.py
     uninstall.py
@@ -509,13 +510,14 @@ New optional settings in the `[speech]` section:
 
 ```ini
 audio_device =
+speech_gain_db = 0
 wave_command = text2wave -eval "(language_finnish)" -otype riff
 startup_greeting_enabled = true
 startup_greeting = Homefeed version {version} activated.
 startup_greeting_during_quiet_hours = false
 ```
 
-With a blank audio_device, Homefeed uses the configured speech command
+With a blank audio_device and zero speech gain, Homefeed uses the configured speech command
 (the default Festival setup controls playback itself) with text on stdin.
 To route
 all announcements and the greeting to a specific ALSA output, install the
@@ -535,7 +537,7 @@ audio_device = plughw:CARD=USB,DEV=0
 The example is illustrative; use your own device name. `audio_device =
 default` explicitly selects the ALSA default PCM. A plughw PCM is often
 more convenient than raw hw because it can perform format conversion.
-When audio_device is nonempty, Homefeed uses wave_command instead of
+When audio_device is nonempty or speech_gain_db is nonzero, Homefeed uses wave_command instead of
 command: the former must read text from stdin in the configured encoding
 and output PCM RIFF/WAV on stdout. Homefeed 1.5.2 captures the WAV in a
 private seekable temporary stream because text2wave must seek back to
@@ -550,6 +552,43 @@ The service needs access to the chosen audio device; system mode grants audio-gr
 Test through the selected output with:
 ```sh
 ~/.local/bin/homefeed --test-speech "Hyvää huomenta."
+```
+
+### Speech volume (Festival / Suopuhe)
+
+If the chime is loud but synthesized speech is quiet, adjust only speech
+in the existing `[speech]` section:
+
+```ini
+speech_gain_db = 9
+```
+
+Start at 6 dB (about twice the waveform amplitude) or 9 dB (about 2.8
+times). Values from -30 to +30 dB are accepted; 0 preserves the old
+behavior. Homefeed applies digital gain to the synthesized 16-bit PCM
+WAV, limiting the gain to prevent digital clipping. This affects spoken
+prefixes, greetings, live announcements and buffered messages, but never
+the WAV chime. Peak limiting means the actual gain can be less than the
+requested setting if the waveform already has loud peaks. No extra
+Python packages or audio processing tools are required.
+
+Nonzero gain requires the configured wave_command (Festival text2wave
+by default) to output 16-bit PCM and uses aplay from alsa-utils, even if
+audio_device is blank (then the ALSA default PCM is used). The existing
+direct Festival command is used when both audio_device and gain are
+zero/blank. If a custom speech engine is configured, configure its
+matching wave_command before enabling gain. Keep the text2wave command
+at its normal scale when using this setting; do not amplify twice.
+
+Test speech at a comfortable speaker volume before changing the service
+configuration. On a system installation:
+
+```sh
+sudo systemd-run --wait --pipe --collect \
+    -p User=homefeed -p Group=homefeed -p SupplementaryGroups=audio \
+    --setenv=HOME=/var/lib/homefeed --setenv=XDG_STATE_HOME=/var/lib \
+    /usr/local/bin/homefeed --config /etc/homefeed/config --test-speech "Hyvää huomenta!"
+sudo systemctl restart homefeed.service
 ```
 
 When the service starts, it speaks the configured greeting once, before
@@ -718,7 +757,7 @@ port, path, TLS and credentials accordingly.
 
 ### Troubleshooting: chime plays but speech is silent
 
-If audio_device is set, Homefeed uses text2wave + aplay rather than
+If audio_device is set or speech_gain_db is nonzero, Homefeed uses text2wave + aplay rather than
 Festival's own playback. Versions before 1.5.2 captured text2wave's
 output using a pipe; the WAV header could remain empty because text2wave
 could not seek back to update it. Upgrade to 1.5.2 and use these settings
@@ -746,7 +785,7 @@ rm -f -- "$tmp"
 
 Use a PCM listed by aplay -L. Prefer plughw over hw if raw hardware
 does not support the synthesized speech's sample rate or channels.
-If necessary, temporarily clear audio_device to isolate the problem.
+If necessary, temporarily clear audio_device and set speech_gain_db = 0 to isolate the problem.
 Direct Festival playback uses stdin by default again; command_input =
 file remains an optional fallback if a real text filename is needed.
 Existing command_input = auto is accepted as stdin.
@@ -807,13 +846,15 @@ user first. No additional audio server is configured by the installer.
   pipes or redirections. Default: `festival --tts --language finnish`.
 - `command_input`: direct speech input method, default stdin. Set file
   to append a private temporary text filename as the final argument.
-  Existing auto is an alias for stdin. Applies when audio_device is blank.
+  Existing auto is an alias for stdin. Applies when audio_device is blank and speech_gain_db is zero.
 - `encoding`: ISO-8859-1 for Suopuhe, which preserves Finnish accents.
   Unsupported characters are replaced with question marks.
   For an alternative Finnish voice, install `espeak-ng` and set
   `command = espeak-ng -v fi --stdin` and `encoding = utf-8`.
-- `audio_device`: ALSA PCM name (blank preserves direct speech command playback).
-- `wave_command`: text-to-WAV command for explicit ALSA output selection.
+- `audio_device`: ALSA PCM name (blank with zero gain preserves direct speech playback).
+- `speech_gain_db`: speech-only digital gain in dB (-30 to 30), default 0.
+  Nonzero requires 16-bit PCM WAV output and uses aplay; peak-limited.
+- `wave_command`: text-to-WAV command for explicit ALSA output or speech gain.
 - `startup_greeting_enabled`: true by default, false disables the greeting.
 - `startup_greeting`: greeting text, with {version} replaced automatically.
 - `startup_greeting_during_quiet_hours`: false by default; true overrides quiet hours for startup only.

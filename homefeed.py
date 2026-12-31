@@ -1,6 +1,8 @@
 #!/usr/bin/python3
 """Homefeed — read MQTT announcements aloud."""
 import argparse
+from array import array
+from contextlib import ExitStack
 import codecs
 import configparser
 import json
@@ -25,7 +27,7 @@ import wave
 import uuid
 
 LOG = logging.getLogger("homefeed")
-VERSION = "1.9"
+VERSION = "1.10"
 
 
 def config_path():
@@ -201,6 +203,9 @@ class Settings:
         self.prefix = s.get("prefix", "ATTENTION:").strip()
         self.prefix_wav = self.path(s.get("prefix_wav", ""))
         self.audio_device = s.get("audio_device", "").strip()
+        self.speech_gain_db = s.getfloat("speech_gain_db", 0.0)
+        if not -30 <= self.speech_gain_db <= 30:
+            raise ValueError("speech.speech_gain_db must be between -30 and 30 dB")
         self.wave_command = shlex.split(s.get(
             "wave_command", 'text2wave -eval "(language_finnish)" -otype riff'))
         self.startup_greeting_enabled = s.getboolean("startup_greeting_enabled", True)
@@ -209,9 +214,9 @@ class Settings:
         self.startup_greeting_during_quiet_hours = s.getboolean(
             "startup_greeting_during_quiet_hours", False)
         codecs.lookup(self.encoding)
-        if self.audio_device:
+        if self.use_wave_playback:
             if not self.wave_command:
-                raise ValueError("speech.wave_command must not be empty when audio_device is set")
+                raise ValueError("speech.wave_command must not be empty when an audio device or speech gain is configured")
         elif not self.command:
             raise ValueError("speech.command must not be empty")
         if min(self.queue_size, self.buffer_size, self.max_chars, self.timeout) < 1:
@@ -222,9 +227,13 @@ class Settings:
             return None
         return str(self.filename.parent / Path(value.strip()).expanduser())
 
+    @property
+    def use_wave_playback(self):
+        return bool(self.audio_device or self.speech_gain_db)
+
     def check_speech(self):
-        executables = [self.wave_command[0]] if self.audio_device else [self.command[0]]
-        if self.audio_device or self.prefix_wav:
+        executables = [self.wave_command[0]] if self.use_wave_playback else [self.command[0]]
+        if self.use_wave_playback or self.prefix_wav:
             executables.append("aplay")
         for executable in executables:
             if not shutil.which(executable):
@@ -328,6 +337,50 @@ def speak_direct(data, settings):
                        stdout=subprocess.DEVNULL)
 
 
+def amplify_speech_wav(source, destination, gain_db, deadline):
+    """Apply peak-limited gain to Festival's 16-bit PCM without modifying the chime.
+
+    Scan the samples first to avoid clipping. Read and write bounded chunks
+    rather than loading an entire utterance into memory.
+    """
+    def chunks(wav):
+        remaining = wav.getnframes()
+        frame_bytes = wav.getnchannels() * wav.getsampwidth()
+        while remaining:
+            if time.monotonic() >= deadline:
+                raise TimeoutError("Speech gain processing exceeded the playback deadline")
+            nframes = min(remaining, 32768)
+            data = wav.readframes(nframes)
+            if len(data) != nframes * frame_bytes:
+                raise wave.Error("truncated speech WAV")
+            samples = array("h")
+            samples.frombytes(data)
+            yield samples
+            remaining -= nframes
+
+    source.seek(0)
+    with wave.open(source, "rb") as wav:
+        if wav.getsampwidth() != 2:
+            raise wave.Error("speech gain requires a 16-bit PCM wave_command output")
+        if not wav.getnframes():
+            raise wave.Error("empty speech WAV")
+        peak = 0
+        for samples in chunks(wav):
+            peak = max(peak, abs(min(samples)), abs(max(samples)))
+        requested = 10 ** (gain_db / 20)
+        factor = min(requested, 32767 / peak) if peak else requested
+        if factor < requested:
+            LOG.debug("Speech gain limited to prevent clipping")
+        wav.rewind()
+        with wave.open(destination, "wb") as writer:
+            writer.setparams(wav.getparams())
+            for samples in chunks(wav):
+                amplified = array("h", (max(-32768, min(32767, round(v * factor)))
+                                        for v in samples))
+                writer.writeframesraw(amplified.tobytes())
+    destination.seek(0)
+
+
 def speak(text, settings, *, include_prefix=True):
     if include_prefix:
         played = bool(settings.prefix_wav) and play_prefix_wav(settings)
@@ -336,12 +389,13 @@ def speak(text, settings, *, include_prefix=True):
     # No shell or Scheme interpolation: text is only stdin or file data.
     data = text.encode(settings.encoding, errors="replace") + b"\n"
     try:
-        if settings.audio_device:
+        if settings.use_wave_playback:
             # text2wave writes a provisional header and seeks to offset 0
             # to update it. A PIPE is not seekable and can leave zero frames.
             # Use an anonymous, unbuffered temporary WAV (not a text file).
             deadline = time.monotonic() + settings.timeout
-            with tempfile.TemporaryFile(mode="w+b", buffering=0) as output:
+            with ExitStack() as stack:
+                output = stack.enter_context(tempfile.TemporaryFile(mode="w+b", buffering=0))
                 subprocess.run(settings.wave_command, input=data, timeout=settings.timeout,
                                check=True, stdout=output)
                 output.seek(0)
@@ -354,13 +408,21 @@ def speak(text, settings, *, include_prefix=True):
                 except (wave.Error, EOFError) as error:
                     LOG.error("wave_command did not produce valid PCM WAV audio: %s", error)
                     return False
+                playback = output
+                if settings.speech_gain_db:
+                    playback = stack.enter_context(tempfile.TemporaryFile(mode="w+b", buffering=0))
+                    try:
+                        amplify_speech_wav(output, playback, settings.speech_gain_db, deadline)
+                    except (wave.Error, EOFError) as error:
+                        LOG.error("Speech gain failed: %s", error)
+                        return False
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     LOG.error("Speech synthesis exceeded the playback deadline")
                     return False
                 # aplay inherits the descriptor, so rewind the unbuffered file.
-                output.seek(0)
-                subprocess.run(["aplay", "-q", "-D", settings.audio_device], stdin=output,
+                playback.seek(0)
+                subprocess.run(["aplay", "-q", "-D", settings.audio_device or "default"], stdin=playback,
                                timeout=remaining, check=True, stdout=subprocess.DEVNULL)
         else:
             speak_direct(data, settings)
