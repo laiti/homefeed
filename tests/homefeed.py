@@ -11,12 +11,12 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch, call, Mock
 
-ROOT = pathlib.Path(__file__).parent
+ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 
 class HomefeedTests(unittest.TestCase):
     def setUp(self):
-        self.settings = homefeed.Settings(ROOT / "config.example")
+        self.settings = homefeed.Settings(ROOT / "system/config.example")
 
     def test_default_config_path(self):
         with patch.dict(homefeed.os.environ, {"XDG_CONFIG_HOME": "/tmp/custom-config"}):
@@ -27,7 +27,7 @@ class HomefeedTests(unittest.TestCase):
         self.assertEqual(self.settings.transport, "websockets")
         self.assertEqual(self.settings.websocket_path, "/mqtt")
         self.assertEqual(self.settings.topics, ["home/feed"])
-        self.assertEqual(self.settings.cert, str(ROOT.resolve() / "client.crt"))
+        self.assertEqual(self.settings.cert, str(ROOT / "system/client.crt"))
         self.assertTrue(self.settings.ignore_retained)
 
     def test_plain_utf8(self):
@@ -325,7 +325,7 @@ class HomefeedTests(unittest.TestCase):
                 self.settings.check_speech()
 
     def test_bundled_chime(self):
-        with wave.open(str(ROOT / "station-chime.wav"), "rb") as reader:
+        with wave.open(str(ROOT / "media/station-chime.wav"), "rb") as reader:
             self.assertGreater(reader.getnframes(), 0)
             self.assertLessEqual(reader.getnframes() / reader.getframerate(), 10)
 
@@ -349,7 +349,7 @@ class HomefeedTests(unittest.TestCase):
     
 class FestivalInputTests(unittest.TestCase):
     def setUp(self):
-        self.settings = homefeed.Settings(ROOT / "config.example")
+        self.settings = homefeed.Settings(ROOT / "system/config.example")
 
     def test_default_festival_uses_stdin(self):
         self.assertEqual(self.settings.command_input, "stdin")
@@ -434,7 +434,7 @@ class FestivalInputTests(unittest.TestCase):
 
 class MqttAuthenticationTests(unittest.TestCase):
     def setUp(self):
-        self.settings = homefeed.Settings(ROOT / "config.example")
+        self.settings = homefeed.Settings(ROOT / "system/config.example")
         self.settings.ca = None
 
     def test_default_certificate_only(self):

@@ -12,7 +12,7 @@ from unittest.mock import patch, call
 import homefeed
 import system_install as si
 
-ROOT = Path(__file__).parent
+ROOT = Path(__file__).resolve().parents[1]
 
 
 class SystemInstallTests(unittest.TestCase):
@@ -52,9 +52,9 @@ class SystemInstallTests(unittest.TestCase):
         i = self.installation
         self.assertEqual(i.executable.read_bytes(), (ROOT / "homefeed.py").read_bytes())
         self.assertEqual(i.helper.read_bytes(), (ROOT / "system_install.py").read_bytes())
-        self.assertEqual(i.unit.read_bytes(), (ROOT / "homefeed-system.service").read_bytes())
-        self.assertEqual((i.config / "config").read_bytes(), (ROOT / "config.example").read_bytes())
-        self.assertEqual((i.config / "station-chime.wav").read_bytes(), (ROOT / "station-chime.wav").read_bytes())
+        self.assertEqual(i.unit.read_bytes(), (ROOT / "system/homefeed-system.service").read_bytes())
+        self.assertEqual((i.config / "config").read_bytes(), (ROOT / "system/config.example").read_bytes())
+        self.assertEqual((i.config / "station-chime.wav").read_bytes(), (ROOT / "media/station-chime.wav").read_bytes())
         for path, mode in [(i.config, 0o750), (i.config/"config", 0o640),
                            (i.config/"station-chime.wav", 0o640), (i.state, 0o700),
                            (i.unit, 0o644), (i.executable, 0o755), (i.helper, 0o755)]:

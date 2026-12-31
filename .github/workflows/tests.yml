@@ -23,7 +23,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Verify source is present
-        run: test -f homefeed.py && test -f station-chime.wav && test -f uninstall.sh && test -f system_install.py && test -f homefeed-system.service
+        run: test -f homefeed.py && test -f media/station-chime.wav && test -f uninstall.sh && test -f system_install.py && test -f system/homefeed-system.service && test -f system/homefeed.service && test -f system/config.example && test -f tests/__init__.py
       - name: Run unit tests
         run: python3 -m unittest discover -v
       - name: Smoke-test installation
@@ -33,6 +33,6 @@ jobs:
           HOME="$temp_home" XDG_CONFIG_HOME="$temp_home/.config" sh install.sh
           "$temp_home/.local/bin/homefeed" --version
           test -f "$temp_home/.config/homefeed/config"
-          cmp station-chime.wav "$temp_home/.config/homefeed/station-chime.wav"
+          cmp media/station-chime.wav "$temp_home/.config/homefeed/station-chime.wav"
           test -x "$temp_home/.local/bin/homefeed-uninstall"
           test -f "$temp_home/.config/systemd/user/homefeed.service"

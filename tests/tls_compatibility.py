@@ -9,7 +9,7 @@ import unittest
 
 import homefeed
 
-ROOT = Path(__file__).parent
+ROOT = Path(__file__).resolve().parents[1]
 
 
 class TLSStrictSettingsTests(unittest.TestCase):
@@ -21,7 +21,7 @@ class TLSStrictSettingsTests(unittest.TestCase):
             return homefeed.Settings(path)
 
     def test_strict_enabled_by_default_and_example(self):
-        for settings in (self.settings(), homefeed.Settings(ROOT / "config.example")):
+        for settings in (self.settings(), homefeed.Settings(ROOT / "system/config.example")):
             self.assertTrue(settings.tls_strict)
         context = self.settings().tls_context()
         self.assertTrue(context.verify_flags & ssl.VERIFY_X509_STRICT)
@@ -76,7 +76,7 @@ class LegacyCAHandshakeTests(unittest.TestCase):
         cls.server.load_cert_chain(cls.root / "server.crt", cls.root / "server.key")
 
     def context(self, strict, trusted=True):
-        settings = homefeed.Settings(ROOT / "config.example")
+        settings = homefeed.Settings(ROOT / "system/config.example")
         settings.ca = str(self.root / "ca.pem") if trusted else None
         settings.cert = settings.key = None
         settings.username = "homefeed"
