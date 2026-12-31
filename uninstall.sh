@@ -2,9 +2,10 @@
 set -eu
 
 usage() {
-    printf '%s\n' "Usage: uninstall.sh [--system] [--purge]" \
+    printf '%s\n' "Usage: uninstall.sh [--system] [--purge] or uninstall.sh --sender" \
         "Remove the current user's Homefeed executable and systemd user unit." \
         "  --system  Remove the system service instead (requires sudo)." \
+        "  --sender  Remove only the user sender; preserve credentials and other data." \
         "  --purge   Also delete Homefeed's config, certificates, chime and default state directory."
 }
 
@@ -13,6 +14,18 @@ usage() {
 if [ "${1:-}" = "--system" ]; then
     shift
     exec /usr/bin/python3 "$(dirname "$0")/system_install.py" uninstall "$@"
+fi
+
+if [ "${1:-}" = "--sender" ]; then
+    [ "$#" -eq 1 ] || { usage >&2; exit 2; }
+    : "${HOME:?HOME must be set}"
+    case "$HOME" in /*) ;; *) echo "HOME must be absolute" >&2; exit 2 ;; esac
+    rm -f -- "$HOME/.local/bin/homefeed-send"
+    if [ ! -e "$HOME/.local/bin/homefeed" ]; then
+        rm -f -- "$HOME/.local/bin/homefeed-uninstall"
+    fi
+    echo "Homefeed sender removed; configuration preserved."
+    exit 0
 fi
 
 purge=false
@@ -63,7 +76,7 @@ else
 fi
 
 # Only this application's installed files and its known enablement link.
-rm -f -- "$want" "$unit" "$HOME/.local/bin/homefeed" "$HOME/.local/bin/homefeed-uninstall"
+rm -f -- "$want" "$unit" "$HOME/.local/bin/homefeed" "$HOME/.local/bin/homefeed-send" "$HOME/.local/bin/homefeed-uninstall"
 if [ "$manager" = true ]; then
     systemctl --user daemon-reload
 fi

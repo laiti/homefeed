@@ -84,6 +84,7 @@ class SystemInstallation:
         self.config = root / "etc/homefeed"
         self.state = root / "var/lib/homefeed"
         self.executable = root / "usr/local/bin/homefeed"
+        self.sender = root / "usr/local/bin/homefeed-send"
         self.helper = root / "usr/local/bin/homefeed-uninstall"
         self.unit = root / "etc/systemd/system/homefeed.service"
 
@@ -104,6 +105,7 @@ class SystemInstallation:
         install_file(self.source / "media/station-chime.wav", self.config / "station-chime.wav",
                      0, gid, 0o640, preserve=True)
         install_file(self.source / "homefeed.py", self.executable, 0, 0, 0o755)
+        install_file(self.source / "homefeed.py", self.sender, 0, 0, 0o755)
         install_file(self.source / "system_install.py", self.helper, 0, 0, 0o755)
         install_file(self.source / "system/homefeed-system.service", self.unit, 0, 0, 0o644)
         print("Homefeed system service installed (not started).")
@@ -133,7 +135,7 @@ class SystemInstallation:
             run("/usr/bin/systemctl", "stop", "homefeed.service")
         if self.unit.exists() or self.unit.is_symlink():
             run("/usr/bin/systemctl", "disable", "homefeed.service")
-        for path in (self.unit, self.executable, self.helper):
+        for path in (self.unit, self.executable, self.sender, self.helper):
             path.unlink(missing_ok=True)
         run("/usr/bin/systemctl", "daemon-reload")
         if purge:

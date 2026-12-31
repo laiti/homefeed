@@ -36,3 +36,17 @@ jobs:
           cmp media/station-chime.wav "$temp_home/.config/homefeed/station-chime.wav"
           test -x "$temp_home/.local/bin/homefeed-uninstall"
           test -f "$temp_home/.config/systemd/user/homefeed.service"
+          "$temp_home/.local/bin/homefeed-send" --version
+      - name: Smoke-test sender-only installation and removal
+        run: |
+          temp_home="$(mktemp -d)"
+          trap 'rm -rf "$temp_home"' EXIT
+          export HOME="$temp_home" XDG_CONFIG_HOME="$temp_home/.config"
+          sh install.sh --sender
+          "$HOME/.local/bin/homefeed-send" --version
+          test -f "$XDG_CONFIG_HOME/homefeed/config"
+          test ! -e "$HOME/.local/bin/homefeed"
+          test ! -e "$XDG_CONFIG_HOME/systemd/user/homefeed.service"
+          "$HOME/.local/bin/homefeed-uninstall" --sender
+          test ! -e "$HOME/.local/bin/homefeed-send"
+          test -f "$XDG_CONFIG_HOME/homefeed/config"

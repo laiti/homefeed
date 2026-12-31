@@ -1,8 +1,9 @@
-# Homefeed 1.8.1
+# Homefeed 1.9
 
 A lightweight Linux daemon that subscribes to MQTT topics over secure WebSockets (WSS) or direct TLS
 (with client certificates and/or MQTT username/password) and speaks incoming messages sequentially. Python 3, Paho MQTT,
-Festival and the Finnish Suopuhe voice; no pip or virtualenv. Both user and system service modes run unprivileged.
+Festival and the Finnish Suopuhe voice; no pip or virtualenv. Both user and system service modes run unprivileged. The included homefeed-send
+command lets you publish announcements from any Linux shell without a speech engine.
 
 ## About the code
 
@@ -24,6 +25,7 @@ system/
 tests/
     __init__.py
     homefeed.py
+    sender.py
     system_install.py
     tls_compatibility.py
     uninstall.py
@@ -62,7 +64,7 @@ The source file is `homefeed.py`. The installer copies it as the executable at `
 systemd unit at `~/.config/systemd/user/homefeed.service`, and the default
 config at `~/.config/homefeed/config` (honoring XDG_CONFIG_HOME), copied
 from the bundled `system/config.example` on first install.
-It also installs the uninstall helper at `~/.local/bin/homefeed-uninstall`.
+It also installs the MQTT publisher at `~/.local/bin/homefeed-send` and the uninstall helper at `~/.local/bin/homefeed-uninstall`.
 It never overwrites an existing configuration and does not start the service.
 If upgrading from the first release, the installer copies existing config.ini
 settings to config if no config file exists yet, retaining the original.
@@ -83,6 +85,7 @@ No login session, lingering, or sudo access for the service user is needed.
 | File / directory | Purpose |
 | --- | --- |
 | `/usr/local/bin/homefeed` | Root-owned executable |
+| `/usr/local/bin/homefeed-send` | Root-owned MQTT publisher |
 | `/usr/local/bin/homefeed-uninstall` | Root-owned system uninstall helper |
 | `/etc/homefeed/config` | Root-owned config, readable by the homefeed group |
 | `/etc/homefeed/station-chime.wav` | Example WAV chime |
@@ -215,7 +218,7 @@ Run the installed uninstall command as your regular user (no sudo):
 Alternatively run `./uninstall.sh` from the extracted source directory.
 This also works for earlier versions of Homefeed. It stops and disables
 the systemd user service when the user manager is accessible, removes
-the executable, the unit and the installed uninstall helper. Configuration,
+the receiver and sender executables, the unit and the installed uninstall helper. Configuration,
 certificates, the chime and buffered messages are preserved so you can
 reinstall without losing settings.
 
@@ -238,6 +241,91 @@ If the systemd user manager is unavailable, normal uninstall removes the
 unit and default enablement link offline but cannot guarantee a running
 service has stopped. Purge is refused in that case; stop any manually
 running Homefeed process before uninstalling or purging.
+
+### Sender only
+
+To remove only the user-installed publisher, without touching the service
+or credentials:
+
+```sh
+~/.local/bin/homefeed-uninstall --sender
+```
+
+## Send announcements from the shell
+
+The normal receiver installations already include `homefeed-send`. To
+install only the publisher on another Ubuntu/Debian machine, run from
+the source directory as your regular user:
+
+```sh
+sudo apt install python3 python3-paho-mqtt
+./install.sh --sender
+```
+
+This installs the command in `~/.local/bin` and creates the config from
+`system/config.example` if missing. No Festival, Suopuhe, audio device,
+systemd service or message buffer is needed on the sending machine.
+
+Edit `~/.config/homefeed/config` (or the equivalent XDG config location).
+For a sender-only configuration, only the MQTT section is required:
+
+```ini
+[mqtt]
+host = mqtt.example.net
+transport = websockets
+port = 8886
+websocket_path = /mqtt
+publish_topic = home/feed
+publish_qos = 1
+ca_file = ca.pem
+cert_file = sender.crt
+key_file = sender.key
+username = homefeed-publisher
+password_file = sender.password
+tls_strict = true
+json_field =
+```
+
+Use the CA trusted for the broker, a client certificate and key if the
+broker requires them, and MQTT credentials authorized to publish to the
+topic. Prefer a separate publisher identity with a write-only ACL for the
+announcement topic rather than copying the receiver's private key or
+password. Certificate and password file paths above are relative to the
+config directory. Restrict key and password files to mode 600. For the
+legacy CA compatibility option see the TLS section below.
+
+Then send a message:
+
+```sh
+homefeed-send "Hello everyone at home"
+homefeed-send "Hyvää huomenta!"
+homefeed-send --topic home/feed "Dinner is ready"
+```
+
+If `~/.local/bin` is not on PATH, invoke `~/.local/bin/homefeed-send`.
+For a different config, use `homefeed-send --config /path/to/config "Hello"`.
+The root-managed system installation provides the same command in
+`/usr/local/bin`; an authorized user with access to the config and keys
+can specify `--config /etc/homefeed/config`. A separate user publisher
+config is preferable if the system receiver has read-only MQTT access.
+You can also run `python3 homefeed.py --send "Hello"` from the source.
+
+The sender chooses the topic from `--topic`, then `publish_topic`, then
+a single concrete `topics` entry. Multiple subscription filters or
+wildcards require an explicit publish topic. If `json_field` is set,
+the sender creates a matching JSON payload automatically; otherwise it
+publishes plain UTF-8. Its own unique MQTT client ID and clean session
+avoid disconnecting the receiver. Messages are never retained.
+The default publish QoS is 1, so success means the broker acknowledged
+the publish, not that anyone heard it. The receiving Homefeed applies
+its normal quiet hours, buffer, prefix and speech settings.
+
+The command exits after confirmation, or returns a nonzero exit status
+and reports an error. `--timeout 30` changes the default 15-second
+confirmation deadline (older Paho versions use their own socket connect
+timeout). The sender does not automatically retry on ambiguous failure;
+a message might have reached the broker even if confirmation was lost.
+Use `--help` for options.
 
 ## Configure
 
@@ -604,8 +692,13 @@ The first command tests local audio without needing certificates or MQTT.
 The second validates the config and reads the TLS files (it does not contact
 the broker). The third runs in the foreground; stop with Ctrl+C.
 
-Publish a UTF-8 message to the configured MQTT topic, e.g. using an authorized
-publisher. The publisher may use any listener on the same broker with
+Publish a UTF-8 message using the bundled publisher and authorized credentials:
+
+```sh
+homefeed-send "Ovikello soi."
+```
+
+Alternatively use another authorized publisher. The publisher may use any listener on the same broker with
 permission to publish on the topic. For example, for a separate direct
 MQTT/TLS certificate-only listener (not the WSS port), if mosquitto-clients
 is installed and the certificate is permitted to publish:
@@ -695,6 +788,9 @@ user first. No additional audio server is configured by the installer.
   without disabling CA or hostname verification.
 - `topics`: one topic/filter per line, indented continuation lines;
   standard MQTT + and # wildcards are supported.
+- `publish_topic`: concrete destination for homefeed-send; blank falls back to
+  a single concrete subscription topic.
+- `publish_qos`: sender QoS (0, 1 or 2), default 1; never retained.
 - `username`, `password`: optional MQTT login credentials (use both).
 - `password_file`: optional path to a private plaintext client password file instead of the password setting.
 - `client_id`: blank uses homefeed-<hostname>; a stable unique ID is important
